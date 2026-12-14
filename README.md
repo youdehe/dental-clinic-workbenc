@@ -1,6 +1,7 @@
 # 口腔临床工作台（Clinic Workstation）
 
 面向口腔门诊的临床协作工作台：患者、预约、就诊、病历与牙周、影像资料、收费结算、会员、技加工、库房与运营分析一体化，**本地优先（Local-First）存储**，可脱离服务器在单机 / 局域网直接使用，也可用 Electron 打包为 Windows 桌面安装版。
+目前前端样式参考了励齿的ui风格，后去可能会去掉，现在属于初步开发，功能多有不对后续上传会有完善，可后年后再次使用
 
 - 前端：React 18 + TypeScript + Vite 6
 - 数据：Dexie（IndexedDB）本地数据库，DICOM / 三维影像基于 cornerstone、three.js
