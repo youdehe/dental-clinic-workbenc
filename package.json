@@ -6,9 +6,11 @@
   "description": "口腔门诊临床协作工作台：患者、就诊、牙周、影像资料与报告，本地优先存储。",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 5180",
+    "dev": "vite --host 127.0.0.1 --port 5180",
+    "dev:lan": "vite --host 0.0.0.0 --port 5180",
     "build": "tsc -b --force && vite build",
-    "preview": "vite preview --host 0.0.0.0 --port 5180",
+    "preview": "vite preview --host 127.0.0.1 --port 5180",
+    "preview:lan": "vite preview --host 0.0.0.0 --port 5180",
     "test": "vitest run",
     "test:watch": "vitest",
     "desktop": "electron .",
