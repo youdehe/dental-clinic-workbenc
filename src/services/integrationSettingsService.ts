@@ -75,6 +75,7 @@ export async function saveProviderConfig(
   provider: IntegrationProviderId,
   input: IntegrationProviderConfig,
   actorId: string,
+  options: { clearSecret?: boolean } = {},
 ): Promise<IntegrationProviderConfig> {
   const error = validateProviderConfig(input);
   if (error) throw new Error(error);
@@ -84,8 +85,8 @@ export async function saveProviderConfig(
   const config: IntegrationProviderConfig = {
     endpoint: input.endpoint.trim(),
     appKey: input.appKey.trim(),
-    // 编辑时留空表示保留原密钥，避免保存其他参数时要求重新输入。
-    appSecret: input.appSecret || previous.appSecret,
+    // 编辑时留空表示保留原密钥；只有用户明确清除时才删除已保存密钥。
+    appSecret: options.clearSecret ? '' : (input.appSecret || previous.appSecret),
     organizationId: input.organizationId.trim(),
     enabled: input.enabled,
     updatedAt: new Date().toISOString(),

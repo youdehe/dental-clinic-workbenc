@@ -897,6 +897,9 @@
 .integration-doc-link.static { color: var(--text-3); }
 .integration-config-form { row-gap: 13px; }
 .integration-config-form .field-hint { line-height: 1.6; }
+.integration-secret-field { display: flex; align-items: center; gap: 8px; }
+.integration-secret-field .input { flex: 1; min-width: 0; }
+.integration-secret-field .btn { flex: none; }
 .integration-enable-row { display: flex; align-items: flex-start; gap: 9px; margin: 16px 0 13px; padding: 11px 12px; border: 1px solid #e4eceb; border-radius: 6px; background: #f7fbfa; cursor: pointer; }
 .integration-enable-row input { margin: 2px 0 0; accent-color: var(--brand); }
 .integration-enable-row strong { display: block; color: #354a60; font-size: 11.5px; }
@@ -2640,6 +2643,14 @@
 }
 /* 线上运营：平台入口、渠道效果与本地跟进 */
 .online-ops-page { min-width: 0; }
+.online-platform-switch { display: flex; align-items: center; gap: 5px; margin-bottom: 12px; padding: 4px; border: 1px solid #e4ece9; border-radius: 10px; background: #fff; width: fit-content; max-width: 100%; overflow-x: auto; }
+.online-platform-switch button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: #71827c; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.online-platform-switch button:hover { background: #f4f8f6; color: #285b4e; }
+.online-platform-switch button.active { background: #eaf6f2; color: #117968; font-weight: 650; }
+.online-platform-switch button.active.tone-meituan { background: #fff7da; color: #946b00; }
+.online-platform-switch button.active.tone-amap { background: #edf4ff; color: #2868ce; }
+.online-platform-switch .online-platform-mark { width: 23px; height: 23px; border-radius: 6px; font-size: 10px; }
+.online-platform-switch button > em { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: #f4e6d7; color: #a77436; font-size: 9px; font-style: normal; }
 .online-api-notice { margin-bottom: 12px; }
 .online-api-notice strong { margin-right: 5px; color: #315c68; }
 .online-date-card { margin-bottom: 14px; padding: 11px 14px; }
@@ -5180,5 +5191,83 @@ button.oral-treatment-event:hover { border-color: #b8dcd6; background: #f2faf8; 
 }
 @media (prefers-reduced-motion: reduce) {
   .imaging-card, .imaging-card img, .imaging-card-hover-actions, .imaging-image-stage img { transition: none; }
+}
+
+/* ===== CBCT / 口扫：序列阅片与三维模型独立大弹窗 ===== */
+.imaging-card-scan-kind { position: absolute; right: 8px; bottom: 8px; z-index: 2; padding: 3px 6px; border: 1px solid rgba(143, 224, 213, .26); border-radius: 5px; background: rgba(9, 31, 36, .76); color: #b9eee6; font-size: 9px; line-height: 1.2; pointer-events: none; backdrop-filter: blur(4px); }
+.imaging-card:hover .imaging-card-scan-kind { opacity: 0; }
+.dicom-folder-picker { display: flex; align-items: center; gap: 9px; margin-top: 8px; }
+.dicom-folder-picker > span { color: #8b9aa2; font-size: 10.5px; line-height: 1.5; }
+.selected-files > div > button { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin-left: 4px; padding: 0; border: 0; border-radius: 50%; background: #eaf0f2; color: #738892; font-size: 15px; line-height: 1; cursor: pointer; }
+.selected-files > div > button:hover { background: #fdeaea; color: #c75b5b; }
+.scan-preview-modal { width: min(1440px, calc(100vw - 28px)); max-width: calc(100vw - 28px); }
+.scan-preview-modal .imaging-preview-layout { grid-template-columns: minmax(0, 1fr) 248px; height: min(78vh, 860px); min-height: 540px; }
+.scan-preview-modal .imaging-preview-info { background: #fbfdfd; }
+.imaging-preview-stage:has(.dicom-viewer), .imaging-preview-stage:has(.scan-model-viewer) { background: #111d24; }
+.dicom-viewer, .scan-model-viewer { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.scan-viewer-toolbar { display: flex; align-items: center; gap: 10px; flex: none; min-height: 45px; padding: 6px 10px; border-bottom: 1px solid #2b3c45; background: #203039; color: #d9e5e8; }
+.scan-series-select { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.scan-series-select > label { flex: none; color: #8fa5af; font-size: 10px; }
+.scan-series-select .select { width: 230px; max-width: 30vw; height: 29px; padding: 0 26px 0 8px; border-color: #3b505a; background-color: #18272f; color: #dbe8eb; font-size: 11px; }
+.scan-series-select .select option { background: #203039; color: #e4eef0; }
+.scan-viewer-spacer { flex: 1; }
+.scan-slice-controls, .scan-zoom-controls, .scan-model-tools { display: flex; align-items: center; gap: 2px; flex: none; }
+.scan-slice-controls button, .scan-zoom-controls button, .scan-model-tools button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 27px; height: 27px; padding: 0 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #b8c9cf; font-size: 11px; cursor: pointer; }
+.scan-slice-controls button:hover:not(:disabled), .scan-zoom-controls button:hover:not(:disabled), .scan-model-tools button:hover { border-color: #42616b; background: #2a404a; color: #eef7f8; }
+.scan-slice-controls button:disabled, .scan-zoom-controls button:disabled { opacity: .3; cursor: not-allowed; }
+.scan-slice-controls label { display: flex; align-items: center; gap: 4px; padding: 0 5px; color: #8fa5af; font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scan-slice-controls input { width: 43px; height: 23px; padding: 0 3px; border: 1px solid #3b505a; border-radius: 5px; background: #18272f; color: #e0ecef; font-size: 10.5px; text-align: center; appearance: textfield; }
+.scan-slice-controls input::-webkit-inner-spin-button { appearance: none; }
+.scan-zoom-controls { margin-left: 5px; padding-left: 7px; border-left: 1px solid #38505a; }
+.scan-zoom-controls > span { min-width: 39px; color: #9eb2bb; font-size: 10px; text-align: center; }
+.scan-zoom-controls button { font-size: 17px; }
+.dicom-viewport-wrap, .model-viewport-wrap { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #111d24; }
+.dicom-viewport { position: absolute; inset: 0; }
+.dicom-viewport canvas { display: block; outline: none; }
+.dicom-layer-range { flex: none; width: 100%; height: 22px; margin: 0; padding: 0 12px; border-top: 1px solid #2a3c45; background: #1b2a32; accent-color: #20b9ad; cursor: pointer; }
+.scan-viewer-loading { position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; background: rgba(17, 29, 36, .92); color: #b9cdd4; font-size: 12px; text-align: center; padding: 30px; }
+.scan-viewer-loading svg { color: #36c7ba; }
+.scan-viewer-error { position: absolute; inset: 0; z-index: 7; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 9px; padding: 40px; background: #18252d; text-align: center; }
+.scan-viewer-error strong { color: #f0d3ac; font-size: 15px; font-weight: 600; }
+.scan-viewer-error > span { max-width: 580px; color: #c4d2d7; font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.scan-viewer-error small { max-width: 540px; color: #8fa5af; font-size: 10.5px; line-height: 1.7; }
+.dicom-viewer-overlay { position: absolute; z-index: 3; display: flex; flex-direction: column; gap: 4px; color: rgba(215, 233, 237, .76); font-size: 10px; line-height: 1.45; pointer-events: none; text-shadow: 0 1px 3px #000; }
+.dicom-viewer-overlay.top-left { top: 13px; left: 15px; }
+.dicom-viewer-overlay.top-left strong { color: #79d8cd; font-size: 11px; letter-spacing: .8px; }
+.dicom-viewer-overlay.bottom-right { right: 14px; bottom: 12px; color: rgba(183, 204, 211, .55); }
+.scan-model-canvas { position: absolute; inset: 0; }
+.scan-model-canvas canvas { display: block; outline: none; }
+.scan-model-tools button.active { border-color: #376a6b; background: #23444a; color: #7ee0d4; }
+.scan-model-tools button span { font-size: 10.5px; }
+.scan-model-status { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex: none; min-height: 29px; padding: 5px 12px; border-top: 1px solid #2b3c45; background: #1b2a32; color: #8199a3; font-size: 9.5px; line-height: 1.5; }
+.scan-model-status > span:last-child { flex: none; color: #9aafb8; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1200px) {
+  .scan-series-select .select { width: 190px; max-width: 24vw; }
+  .scan-model-tools button span { display: none; }
+  .scan-model-tools button { padding: 0 6px; }
+  .scan-preview-modal .imaging-preview-layout { grid-template-columns: minmax(0, 1fr) 226px; }
+}
+@media (max-width: 900px) {
+  .scan-preview-modal .imaging-preview-layout { grid-template-columns: 1fr; height: auto; }
+  .scan-preview-modal .imaging-preview-stage { height: 62vh; min-height: 430px; }
+  .scan-preview-modal .imaging-preview-info { max-height: 210px; }
+  .scan-viewer-toolbar { flex-wrap: wrap; gap: 5px; padding: 7px 9px; }
+  .scan-series-select { flex: 1 1 100%; }
+  .scan-series-select .select { width: 100%; max-width: none; }
+  .scan-viewer-spacer { display: none; }
+  .scan-slice-controls { margin-right: auto; }
+  .scan-model-tools { margin-left: auto; }
+  .scan-model-status { align-items: flex-start; flex-direction: column; gap: 2px; }
+}
+@media (max-width: 640px) {
+  .scan-preview-modal .imaging-preview-stage { min-height: 390px; height: 60vh; }
+  .scan-slice-controls label { padding: 0 2px; }
+  .scan-slice-controls button { min-width: 24px; padding: 0 4px; }
+  .scan-zoom-controls { margin-left: 0; padding-left: 3px; }
+  .scan-zoom-controls > span { display: none; }
+  .scan-model-tools { gap: 0; }
+  .dicom-viewer-overlay.bottom-right { display: none; }
+  .dicom-folder-picker { align-items: flex-start; flex-direction: column; gap: 5px; }
 }
 

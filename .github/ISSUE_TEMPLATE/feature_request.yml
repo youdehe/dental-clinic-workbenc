@@ -1,0 +1,46 @@
+name: 功能建议
+description: 提出新的业务场景或改进建议
+title: '[Feature] '
+labels: [enhancement]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 谁在什么流程里遇到了什么问题
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的方案
+      description: 期望的交互或页面效果，有参考截图更佳（请脱敏）
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 所属模块
+      options:
+        - 今日工作台 / 排班 / 预约
+        - 患者与就诊 / 病历 / 牙周 / 影像
+        - 收费与结算 / 会员
+        - 技加工
+        - 库房
+        - 运营分析
+        - 设置 / 数据管理
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或其他产品做法
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 影响范围自评
+      options:
+        - label: 涉及统计数据口径调整
+        - label: 涉及既有数据结构 / 迁移
+        - label: 仅界面与交互调整

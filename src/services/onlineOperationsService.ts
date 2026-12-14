@@ -4,7 +4,7 @@ import type {
   Patient, Receivable,
 } from '@/domain/types';
 import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
-import { nowIso } from './id';
+import { dateKeyLocal, nowIso } from './id';
 import { recordAudit } from './audit';
 
 export const ONLINE_PLATFORMS: Array<{
@@ -50,7 +50,8 @@ export function matchOnlinePlatform(source?: string | null): OnlinePlatform | un
 
 const inRange = (value: string | undefined, from: string, to: string) => {
   if (!value) return false;
-  const day = value.slice(0, 10);
+  // 纯日期/本地时间直接取日历日；带 Z 或时区偏移的 ISO 时间先转本地时区。
+  const day = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? dateKeyLocal(value) : value.slice(0, 10);
   return day >= from && day <= to;
 };
 
@@ -123,8 +124,8 @@ export function buildOnlineOperationsEffect(
   const patientPlatform = new Map<string, OnlinePlatform>();
   const patientRows = new Map<string, OnlinePatientEffect>();
 
-  input.patients.filter(active).forEach((patient) => {
-    const platform = matchOnlinePlatform(patient.sourceChannel ?? patient.source);
+  input.patients.filter((patient) => !patient.deletedAt && patient.status !== 'MERGED').forEach((patient) => {
+    const platform = matchOnlinePlatform(patient.sourceChannel || patient.source);
     if (!platform) return;
     patientPlatform.set(patient.id, platform);
     const isNewInRange = inRange(patient.createdAt, from, to);
@@ -134,7 +135,7 @@ export function buildOnlineOperationsEffect(
       name: patient.name,
       chartNo: patient.chartNo,
       phone: patient.phone,
-      sourceChannel: patient.sourceChannel ?? patient.source ?? '',
+      sourceChannel: patient.sourceChannel || (patient.source ?? ''),
       createdAt: patient.createdAt,
       isNewInRange,
       visitCount: 0,
@@ -282,8 +283,15 @@ export async function saveOnlineWork(input: OnlineWorkInput, actorId: string): P
   if (title.length > 120) throw new BusinessError('ONLINE_WORK_TITLE_LONG', '跟进事项不能超过 120 个字符。');
   const detail = input.detail?.trim() || undefined;
   if (detail && detail.length > 1000) throw new BusinessError('ONLINE_WORK_DETAIL_LONG', '跟进说明不能超过 1000 个字符。');
-  if (input.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)) {
-    throw new BusinessError('ONLINE_DUE_DATE_INVALID', '请选择有效的计划日期。');
+  if (input.dueDate) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input.dueDate);
+    const year = Number(match?.[1]);
+    const month = Number(match?.[2]);
+    const day = Number(match?.[3]);
+    const parsed = match ? new Date(year, month - 1, day, 12) : null;
+    if (!parsed || parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+      throw new BusinessError('ONLINE_DUE_DATE_INVALID', '请选择有效的计划日期。');
+    }
   }
   const existing = input.id ? await db.onlineWorkItems.get(input.id) : undefined;
   if (input.id && (!existing || existing.deletedAt)) throw new BusinessError('ONLINE_WORK_NOT_FOUND', '跟进事项不存在或已删除。');

@@ -129,12 +129,12 @@ export const ORAL_FINDING_COLORS: Record<OralFindingKind, string> = {
 
 export const ORAL_SURFACE_OPTIONS = ['咬合面', '近中邻面', '远中邻面', '颊侧', '舌/腭侧', '切缘', '牙颈部'];
 export const ASSET_CATEGORY: Record<AssetCategory, { label: string; short: string; accept: string }> = {
-  CBCT: { label: 'CBCT', short: 'CBCT', accept: '.dcm,.zip' },
+  CBCT: { label: 'CBCT', short: 'CBCT', accept: '.dcm,.dicom,.ima,.zip' },
   PANORAMIC: { label: '全景', short: '全景', accept: 'image/*,.dcm' },
   CEPHALOGRAM: { label: '头颅侧位片', short: '侧位', accept: 'image/*,.dcm' },
   PERIAPICAL: { label: '小牙片', short: '小牙片', accept: 'image/*,.dcm,.tiff' },
   INTRAORAL_CAMERA: { label: '内窥镜', short: '内窥镜', accept: 'image/*' },
-  SCAN: { label: 'STL数据', short: 'STL', accept: '.stl,.ply,.obj' },
+  SCAN: { label: '口扫 / STL数据', short: '口扫', accept: '.stl,.ply,.obj,.glb,.gltf,.zip' },
   WHITENING: { label: '美白', short: '美白', accept: 'image/*,.pdf' },
   ORTHODONTIC: { label: '正畸', short: '正畸', accept: 'image/*,.pdf,.stl' },
   LAB_WORK: { label: '技加工', short: '技加工', accept: 'image/*,.pdf,.stl' },
@@ -151,7 +151,7 @@ export const ASSET_FILTER_TABS: Array<{ id: string; label: string; categories: A
   { id: 'PERIAPICAL', label: '小牙片', categories: ['PERIAPICAL'] },
   { id: 'CBCT', label: 'CBCT', categories: ['CBCT'] },
   { id: 'INTRAORAL_CAMERA', label: '内窥镜', categories: ['INTRAORAL_CAMERA', 'INTRAORAL_PHOTO'] },
-  { id: 'SCAN', label: 'STL数据', categories: ['SCAN'] },
+  { id: 'SCAN', label: '口扫 / 模型', categories: ['SCAN'] },
   { id: 'WHITENING', label: '美白', categories: ['WHITENING'] },
   { id: 'ORTHODONTIC', label: '正畸', categories: ['ORTHODONTIC'] },
   { id: 'LAB_WORK', label: '技加工', categories: ['LAB_WORK'] },

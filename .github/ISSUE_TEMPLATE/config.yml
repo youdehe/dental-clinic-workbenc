@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用与部署说明
+    url: https://github.com/youdehe/dental-clinic-workbenc#readme
+    about: 安装、启动、构建与数据备份说明请先查看 README

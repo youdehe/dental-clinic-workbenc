@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowRight, BrainCircuit, CheckCircle2, Clock3, Database, ExternalLink, FileSpreadsheet,
-  FileUp, FolderOpen, KeyRound, Link2, Plug, ScanLine, ShieldCheck, Unplug, UserRound,
+  FileUp, FolderOpen, KeyRound, Link2, Plug, ScanLine, Trash2, Unplug, UserRound,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type { AssetCategory, ClinicalAsset, Patient } from '@/domain/types';
@@ -15,7 +15,7 @@ import {
   getIntegrationSettings, parseIntegrationSettings, saveProviderConfig,
   validateProviderConfig, type IntegrationProviderId, type IntegrationProviderConfig,
 } from '@/services/integrationSettingsService';
-import { Badge, Button, Card, Field, Notice, PageHeader, useToast } from '@/components/ui';
+import { Badge, Button, Card, ConfirmDialog, Field, Notice, PageHeader, useToast } from '@/components/ui';
 import { PatientSelect } from '@/components/PatientSelect';
 
 interface ProviderMeta {
@@ -97,6 +97,7 @@ export function IntegrationsPage() {
   const provider = PROVIDERS.find((item) => item.id === selectedId) ?? PROVIDERS[0];
   const [draft, setDraft] = useState<IntegrationProviderConfig>(() => emptyDraft());
   const [savingConfig, setSavingConfig] = useState(false);
+  const [clearSecretOpen, setClearSecretOpen] = useState(false);
   const [patientId, setPatientId] = useState<string>();
   const [encounterId, setEncounterId] = useState<string>();
   const [examinedAt, setExaminedAt] = useState(localToday);
@@ -157,6 +158,21 @@ export function IntegrationsPage() {
       toast(saved.enabled ? '接入参数已保存；实际连通仍需厂商联调' : '模块配置已保存，当前为未启用状态');
     } catch (error) {
       toast(error instanceof Error ? error.message : '保存配置失败', 'error');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const clearSecret = async () => {
+    if (!currentUser) return;
+    setSavingConfig(true);
+    try {
+      await saveProviderConfig(selectedId, draft, currentUser.id, { clearSecret: true });
+      setDraft((current) => ({ ...current, appSecret: '' }));
+      setClearSecretOpen(false);
+      toast('已清除本机保存的访问密钥，其他接入参数保持不变');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '清除密钥失败', 'error');
     } finally {
       setSavingConfig(false);
     }
@@ -267,7 +283,10 @@ export function IntegrationsPage() {
               <input className="input" value={draft.organizationId} disabled={!isAdmin || savingConfig} onChange={(event) => updateDraft('organizationId', event.target.value)} placeholder="organizationId / clinicId" autoComplete="off" />
             </Field>
             <Field label="AppSecret / 访问密钥" className="span-2" hint={savedSecret ? '已保存密钥；留空并保存表示继续使用原密钥。' : '密钥仅用于本机配置记录。浏览器不能安全保管密钥，正式联网应改用服务端保管。'}>
-              <input type="password" className="input" value={draft.appSecret} disabled={!isAdmin || savingConfig} onChange={(event) => updateDraft('appSecret', event.target.value)} placeholder={savedSecret ? '已保存，留空保持不变' : '输入厂商分配的密钥'} autoComplete="new-password" />
+              <div className="integration-secret-field">
+                <input type="password" className="input" value={draft.appSecret} disabled={!isAdmin || savingConfig} onChange={(event) => updateDraft('appSecret', event.target.value)} placeholder={savedSecret ? '已保存，留空保持不变' : '输入厂商分配的密钥'} autoComplete="new-password" />
+                {savedSecret && <Button size="sm" icon={<Trash2 size={13} />} disabled={!isAdmin || savingConfig} onClick={() => setClearSecretOpen(true)}>清除密钥</Button>}
+              </div>
             </Field>
           </div>
 
@@ -384,6 +403,18 @@ export function IntegrationsPage() {
       <div><strong>需要迁移患者、就诊或收费数据？</strong><span>使用原有批量导入，先识别 Excel / CSV、预览错误，再决定是否写入；不会与本次资料归档混用。</span></div>
       <Button icon={<FileSpreadsheet size={14} />} onClick={() => navigate('/management/data?import=1')}>前往业务数据导入</Button>
     </div>
+
+    <ConfirmDialog
+      open={clearSecretOpen}
+      title="清除已保存的访问密钥？"
+      confirmText="确认清除密钥"
+      danger
+      loading={savingConfig}
+      onConfirm={clearSecret}
+      onClose={() => !savingConfig && setClearSecretOpen(false)}
+    >
+      <p>将删除{provider.name}在本机保存的 AppSecret，接口地址、AppKey、机构编号和启用状态保持不变。后续联调需要重新填写密钥。</p>
+    </ConfirmDialog>
   </div>;
 }
 

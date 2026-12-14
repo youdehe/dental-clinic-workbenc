@@ -116,7 +116,11 @@ export default function OnlineOperationsPage() {
 
   const changePreset = (next: Exclude<RangePreset, 'custom'>) => {
     const end = dayjs();
-    const start = next === 'month' ? end.startOf('month') : end.subtract(Number(next) - 1, 'day');
+    const start = next === 'month'
+      ? end.startOf('month')
+      : next === 'year'
+        ? end.subtract(1, 'year')
+        : end.subtract(Number(next) - 1, 'day');
     setPreset(next);
     setFrom(start.format('YYYY-MM-DD'));
     setTo(end.format('YYYY-MM-DD'));
@@ -208,6 +212,14 @@ export default function OnlineOperationsPage() {
         <Button variant="primary" icon={<Plus size={15} />} onClick={() => openWork()}>登记跟进</Button>
       </> : <Button variant="primary" icon={<ListChecks size={15} />} onClick={() => navigate('/online-ops/douyin')}>处理平台事项</Button>}
     />
+
+    <div className="online-platform-switch" aria-label="线上平台页面">
+      <button type="button" className={!activePlatform ? 'active' : ''} onClick={() => navigate('/online-ops')}><Globe2 size={15} />全部平台</button>
+      {ONLINE_PLATFORMS.map((platform) => <button key={platform.id} type="button" className={activePlatform === platform.id ? `active tone-${PLATFORM_TONE[platform.id]}` : ''} onClick={() => navigate(PLATFORM_PATH[platform.id])}>
+        <PlatformMark platform={platform.id} />{platform.label}
+        {pendingCount(platform.id) > 0 && <em>{pendingCount(platform.id)}</em>}
+      </button>)}
+    </div>
 
     <Notice tone="blue" icon={<Info size={16} />} className="online-api-notice">
       <strong>平台官方经营数据尚未接入。</strong>

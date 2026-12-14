@@ -7,6 +7,7 @@ import { ASSET_CATEGORY } from '@/domain/labels';
 import { formatBytes, formatDate } from '@/services/id';
 import { Button, Modal } from '@/components/ui';
 import { AssetViewer } from '@/components/AssetViewer';
+import { getScanViewerKind } from '@/services/scanArchiveService';
 
 interface AssetPreviewModalProps {
   asset?: ClinicalAsset;
@@ -26,9 +27,11 @@ export function AssetPreviewModal({
   const currentIndex = asset ? assets.findIndex((item) => item.id === asset.id) : -1;
   const previous = currentIndex > 0 ? assets[currentIndex - 1] : undefined;
   const next = currentIndex >= 0 && currentIndex < assets.length - 1 ? assets[currentIndex + 1] : undefined;
+  const scanKind = asset ? getScanViewerKind(asset) : 'unsupported';
+  const isScanViewer = scanKind !== 'unsupported';
 
   useEffect(() => {
-    if (!asset || !onNavigate) return;
+    if (!asset || !onNavigate || isScanViewer) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
       if (target instanceof HTMLElement && (
@@ -44,14 +47,14 @@ export function AssetPreviewModal({
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [asset, next, onNavigate, previous]);
+  }, [asset, isScanViewer, next, onNavigate, previous]);
 
   return <Modal
     open={!!asset}
     onClose={onClose}
     title={asset?.title || '影像预览'}
-    width={1180}
-    className="imaging-preview-modal"
+    width={isScanViewer ? 1440 : 1180}
+    className={`imaging-preview-modal${isScanViewer ? ' scan-preview-modal' : ''}`}
     bodyClassName="imaging-preview-modal-body"
     description={asset ? `${ASSET_CATEGORY[asset.category]?.label ?? '其他'} · ${formatDate(asset.examinedAt)}${currentIndex >= 0 && assets.length > 1 ? ` · ${currentIndex + 1} / ${assets.length}` : ''}` : undefined}
     footer={asset ? <>
@@ -65,9 +68,9 @@ export function AssetPreviewModal({
   >
     {asset && <div className="imaging-preview-layout">
       <div className="imaging-preview-stage">
-        {previous && <button type="button" className="imaging-preview-nav prev" onClick={() => onNavigate?.(previous)} aria-label="上一项影像" title="上一项（←）"><ChevronLeft size={22} /></button>}
+        {!isScanViewer && previous && <button type="button" className="imaging-preview-nav prev" onClick={() => onNavigate?.(previous)} aria-label="上一项影像" title="上一项（←）"><ChevronLeft size={22} /></button>}
         <AssetViewer asset={asset} />
-        {next && <button type="button" className="imaging-preview-nav next" onClick={() => onNavigate?.(next)} aria-label="下一项影像" title="下一项（→）"><ChevronRight size={22} /></button>}
+        {!isScanViewer && next && <button type="button" className="imaging-preview-nav next" onClick={() => onNavigate?.(next)} aria-label="下一项影像" title="下一项（→）"><ChevronRight size={22} /></button>}
       </div>
       <aside className="imaging-preview-info">
         <section>

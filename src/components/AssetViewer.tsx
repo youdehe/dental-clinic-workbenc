@@ -6,23 +6,25 @@ import type { ClinicalAsset } from '@/domain/types';
 import { getAssetBlob } from '@/services/assetService';
 import { getAssetMediaKind } from '@/services/imagingGalleryService';
 import { EmptyState } from '@/components/ui';
-import { ModelPreview } from '@/components/ModelPreview';
+import { DicomSeriesViewer } from '@/components/DicomSeriesViewer';
+import { ScanModelViewer } from '@/components/ScanModelViewer';
+import { getScanViewerKind } from '@/services/scanArchiveService';
 
 export function AssetViewer({ asset }: { asset: ClinicalAsset }) {
   const kind = getAssetMediaKind(asset);
+  const scanKind = getScanViewerKind(asset);
 
   if (kind === 'image') return <ImageAssetViewer asset={asset} />;
-  if (kind === 'model') return <ModelPreview asset={asset} />;
+  if (scanKind === 'model') return <ScanModelViewer asset={asset} />;
+  if (scanKind === 'dicom') return <DicomSeriesViewer asset={asset} />;
   if (kind === 'pdf') return <PdfViewer asset={asset} />;
 
   return <EmptyState
     icon={kind === 'dicom' ? <ScanLine size={30} /> : kind === 'archive' ? <FileArchive size={30} /> : <FileText size={30} />}
-    title="此格式保留原件，暂不支持浏览器内诊断阅片"
-    description={kind === 'dicom'
-      ? 'DICOM / CBCT 需使用具备相应资质与诊断能力的专业软件。当前仅做归档、患者关联和原件下载，不提供三维重建或测量结论。'
-      : kind === 'archive'
-        ? '压缩包仅用于归档与原件迁移，请下载并解压后使用对应专业软件打开。'
-        : '可下载原始文件后使用对应专业软件打开。'}
+    title="此资料保留原件，暂不支持直接打开"
+    description={kind === 'dicom' || kind === 'archive'
+      ? '未识别为标准 DICOM 序列或通用三维网格。请确认压缩包内包含可解析的 .dcm 或 STL / PLY / OBJ / GLB 文件；厂商私有工程与加密数据需先在原厂软件中导出，或下载原件后用专业软件打开。'
+      : '可下载原始文件后使用对应专业软件打开。'}
   />;
 }
 

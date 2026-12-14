@@ -4,6 +4,7 @@ import type { ClinicalAsset, Patient } from '@/domain/types';
 import { ASSET_CATEGORY } from '@/domain/labels';
 import { formatBytes, formatDate } from '@/services/id';
 import { AssetThumb } from '@/components/AssetThumb';
+import { getScanViewerKind } from '@/services/scanArchiveService';
 
 interface AssetGalleryCardProps {
   asset: ClinicalAsset;
@@ -22,6 +23,8 @@ export function AssetGalleryCard({
   onOpen, onToggleSelect, onDownload, onMatch,
 }: AssetGalleryCardProps) {
   const open = () => selectionMode ? onToggleSelect?.() : onOpen();
+  const scanKind = getScanViewerKind(asset);
+  const scanLabel = scanKind === 'dicom' ? 'DICOM 序列' : scanKind === 'model' ? '3D 模型' : '';
 
   return <article className={`imaging-card${selected ? ' checked' : ''}${selectionMode ? ' selection-mode' : ''}`}>
     <div className="imaging-card-media">
@@ -42,6 +45,7 @@ export function AssetGalleryCard({
         {!asset.patientId && onMatch && <button type="button" onClick={onMatch} title="关联患者" aria-label="关联患者"><UserRoundPlus size={15} /></button>}
       </span>}
       {asset.status === 'NEEDS_MATCH' && <span className="imaging-card-status">待关联</span>}
+      {scanLabel && asset.status !== 'NEEDS_MATCH' && <span className="imaging-card-scan-kind">{scanLabel}</span>}
     </div>
     <div className="imaging-card-body">
       <button type="button" className="imaging-card-title" onClick={open} title={asset.title}>{asset.title}</button>

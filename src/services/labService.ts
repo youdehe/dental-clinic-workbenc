@@ -235,6 +235,8 @@ export async function saveLabOrder(input: LabOrderInput, actorId: string): Promi
     const fields = {
       patientId: optional(input.patientId),
       encounterId: optional(input.encounterId),
+      // 试戴预约由预约保存流程回写；普通编辑加工单不能将其清空。
+      tryInEncounterId: before?.tryInEncounterId,
       dentistId: optional(input.dentistId),
       labName,
       labContact: optional(input.labContact),

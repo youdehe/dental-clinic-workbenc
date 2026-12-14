@@ -146,6 +146,7 @@ export async function ensureSeedData(): Promise<void> {
   await ensureRecordTemplateTypes();
   await ensureClinicalTemplates();
   await backfillClinicalTemplateFields();
+  await ensureSpecialtyTemplates();
   await ensureMaterialCatalog();
 }
 

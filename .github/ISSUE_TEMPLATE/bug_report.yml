@@ -1,0 +1,55 @@
+name: Bug 反馈
+description: 提交一个可以复现的问题，帮助我们定位与修复
+title: '[Bug] '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请尽量提供可复现步骤；**不要在公开 issue 中粘贴真实患者信息**，截图请先脱敏。
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序描述操作过程
+      placeholder: |
+        1. 打开「今日工作台」
+        2. 点击「新建预约」
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 包含报错信息、异常截图（已脱敏）
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行环境
+      options:
+        - 网页预览（npm run dev）
+        - Windows 桌面安装版
+        - 生产构建预览（npm run preview）
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交
+      description: 见 package.json 的 version 或对应 commit
+      placeholder: v0.1.1 / 08a7f6c
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 浏览器控制台日志、数据量级、是否导入过旧门诊数据等
