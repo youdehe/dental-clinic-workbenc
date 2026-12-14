@@ -20,8 +20,15 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
+      # 本仓库为 SHA-256 对象格式，actions/checkout 只能处理 SHA-1，因此手动检出。
       - name: 检出代码
-        uses: actions/checkout@v4
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.ref }}"
+          git checkout --detach FETCH_HEAD
+          git log -1 --oneline
 
       - name: 安装 Node.js
         uses: actions/setup-node@v4
