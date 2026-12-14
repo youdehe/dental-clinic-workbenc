@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, protocol, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, protocol, shell, ipcMain, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -606,9 +606,36 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// 生产环境（clinic:// 本地协议）注入严格 CSP；开发服务器走 Vite HMR，不注入以免影响热更新。
+const APP_CSP = [
+  "default-src 'self' clinic:",
+  "script-src 'self' clinic:",
+  "style-src 'self' 'unsafe-inline' clinic:",
+  "img-src 'self' clinic: data: blob:",
+  "media-src 'self' clinic: blob: data:",
+  "font-src 'self' clinic: data:",
+  "connect-src 'self' clinic: data: blob:",
+  "worker-src 'self' blob:",
+  "child-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join('; ');
+
+function applyContentSecurityPolicy() {
+  if (DEV_SERVER_URL) return;
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [APP_CSP],
+      },
+    });
+  });
+}
+
 function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1440,
+  mainWindow = new BrowserWindow({    width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
@@ -693,6 +720,7 @@ if (!gotSingleInstanceLock) {
     // 没有同版本运行构建时始终使用安装包自带 dist，不直接读取源码目录，
     // 避免其他构建清空源码 dist 时影响正在运行的软件。
     protocol.handle(APP_SCHEME, serveAppFile);
+    applyContentSecurityPolicy();
     registerDesktopIpc();
     buildMenu();
     createWindow();

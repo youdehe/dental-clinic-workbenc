@@ -9,6 +9,60 @@ const MANIFEST_NAME = 'manifest.json';
 const DATA_NAME = 'database.json';
 const FILES_PREFIX = 'files/';
 const BACKUP_KIND = 'clinic-workstation-local-backup';
+// 加密备份格式：4 字节魔数 + 16 字节盐 + 12 字节 IV + AES-GCM 密文（含认证标签）。
+const ENCRYPTED_MAGIC = 'CLB1';
+const PBKDF2_ITERATIONS = 210_000;
+
+function isEncryptedBackup(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 32) return false;
+  return strFromU8(bytes.slice(0, 4)) === ENCRYPTED_MAGIC;
+}
+
+async function deriveBackupKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.importKey('raw', strToU8(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const saltBuffer = new Uint8Array(salt).buffer;
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: saltBuffer, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+async function encryptBackupBytes(bytes: Uint8Array, passphrase: string): Promise<Uint8Array> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(passphrase, salt);
+  const cipher = new Uint8Array(await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: new Uint8Array(iv).buffer },
+    key,
+    new Uint8Array(bytes).buffer,
+  ));
+  const payload = new Uint8Array(4 + salt.byteLength + iv.byteLength + cipher.byteLength);
+  payload.set(strToU8(ENCRYPTED_MAGIC), 0);
+  payload.set(salt, 4);
+  payload.set(iv, 20);
+  payload.set(cipher, 32);
+  return payload;
+}
+
+async function decryptBackupBytes(payload: Uint8Array, passphrase: string): Promise<Uint8Array> {
+  const salt = payload.slice(4, 20);
+  const iv = payload.slice(20, 32);
+  const cipher = payload.slice(32);
+  const key = await deriveBackupKey(passphrase, salt);
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv).buffer },
+      key,
+      new Uint8Array(cipher).buffer,
+    );
+    return new Uint8Array(plain);
+  } catch {
+    throw new BusinessError('BACKUP_DECRYPT', '备份口令不正确，或文件已被篡改。');
+  }
+}
 
 interface BackupManifest {
   kind: typeof BACKUP_KIND;
@@ -46,7 +100,11 @@ export interface BackupProgress {
   total?: number;
 }
 
-export async function createBackup(actorId: string, onProgress?: (progress: BackupProgress) => void): Promise<void> {
+export async function createBackup(
+  actorId: string,
+  onProgress?: (progress: BackupProgress) => void,
+  passphrase?: string,
+): Promise<void> {
   onProgress?.({ stage: '正在读取业务数据' });
   const tables = {} as Record<TableName, unknown[]>;
   const counts: Record<string, number> = {};
@@ -83,12 +141,18 @@ export async function createBackup(actorId: string, onProgress?: (progress: Back
   fileEntries[MANIFEST_NAME] = strToU8(JSON.stringify(manifest, null, 2));
   onProgress?.({ stage: '正在压缩与校验' });
   const zipped = zipSync(fileEntries, { level: 6 });
+  const encrypted = Boolean(passphrase);
+  onProgress?.({ stage: encrypted ? '正在加密备份包' : '正在生成备份包' });
+  const payload = passphrase ? await encryptBackupBytes(zipped, passphrase) : zipped;
   const stamp = new Date().toISOString().replaceAll(':', '-').replace(/\.\d{3}Z$/, 'Z');
-  downloadBlob(new Blob([zipped], { type: 'application/zip' }), `口腔工作台_完整备份_${stamp}.clinicbak.zip`);
+  downloadBlob(
+    new Blob([new Uint8Array(payload).buffer], { type: encrypted ? 'application/octet-stream' : 'application/zip' }),
+    `口腔工作台_完整备份_${stamp}${encrypted ? '.clinicbak' : '.clinicbak.zip'}`,
+  );
   await recordAudit({
     actorId, action: 'EXPORT', entityType: 'Backup', entityId: manifest.exportedAt,
-    summary: `导出完整本地备份：${counts.patients ?? 0} 位患者，${blobs.length} 个原始文件`,
-    after: { dataSha256, fileCount: blobs.length },
+    summary: `导出完整本地备份（${encrypted ? '已加密' : '未加密'}）：${counts.patients ?? 0} 位患者，${blobs.length} 个原始文件`,
+    after: { dataSha256, fileCount: blobs.length, encrypted },
   });
 }
 
@@ -98,11 +162,17 @@ export interface BackupInspection {
   zip: Record<string, Uint8Array>;
 }
 
-export async function inspectBackup(file: File): Promise<BackupInspection> {
-  if (!/\.zip$/i.test(file.name)) throw new BusinessError('BACKUP_FORMAT', '请选择由本工作台导出的 .clinicbak.zip 备份文件。');
+export async function inspectBackup(file: File, passphrase?: string): Promise<BackupInspection> {
+  if (!/\.(zip|clinicbak)$/i.test(file.name)) throw new BusinessError('BACKUP_FORMAT', '请选择由本工作台导出的 .clinicbak 或 .clinicbak.zip 备份文件。');
+  const raw = new Uint8Array(await file.arrayBuffer());
+  let zipBytes: Uint8Array = raw;
+  if (isEncryptedBackup(raw)) {
+    if (!passphrase) throw new BusinessError('BACKUP_LOCKED', '该备份已加密，请先填写导出时设置的备份口令。');
+    zipBytes = await decryptBackupBytes(raw, passphrase);
+  }
   let zip: Record<string, Uint8Array>;
-  try { zip = unzipSync(new Uint8Array(await file.arrayBuffer())); }
-  catch { throw new BusinessError('BACKUP_CORRUPT', '备份压缩包无法读取，可能未完整下载或已损坏。'); }
+  try { zip = unzipSync(zipBytes); }
+  catch { throw new BusinessError('BACKUP_CORRUPT', '备份压缩包无法读取，可能未完整下载、口令错误或已损坏。'); }
   const manifestBytes = zip[MANIFEST_NAME];
   if (!manifestBytes) throw new BusinessError('BACKUP_MANIFEST_MISSING', '备份缺少 manifest.json，不是有效的工作台备份。');
   let manifest: BackupManifest;

@@ -76,13 +76,19 @@ export function DataPage() {
   const [importFiles, setImportFiles] = useState<PendingImportFile[]>([]);
   const [importSummary, setImportSummary] = useState<BatchImportSummary>();
   const [replaceBusinessData, setReplaceBusinessData] = useState(false);
+  const [backupPass, setBackupPass] = useState('');
   React.useEffect(() => {
     navigator.storage?.estimate?.().then(setStorageEstimate).catch(() => undefined);
   }, [counts.blobs]);
 
   const backup = async () => {
+    const pass = backupPass.trim();
+    if (pass && pass.length < 6) { toast('备份口令至少 6 位', 'error'); return; }
     setBusy('backup');
-    try { await createBackup(currentUser!.id, (p) => setProgress(`${p.stage}${p.total ? `（${p.current}/${p.total}）` : ''}`)); toast('完整备份已生成并开始下载'); }
+    try {
+      await createBackup(currentUser!.id, (p) => setProgress(`${p.stage}${p.total ? `（${p.current}/${p.total}）` : ''}`), pass || undefined);
+      toast(pass ? '已生成加密备份并开始下载' : '完整备份已生成并开始下载，未加密的备份请自行妥善保管');
+    }
     catch (error) { toast(error instanceof Error ? error.message : '备份失败', 'error'); }
     finally { setBusy(''); setProgress(''); }
   };
@@ -91,7 +97,7 @@ export function DataPage() {
     if (!file) return;
     setBusy('inspect');
     try {
-      const result = await inspectBackup(file);
+      const result = await inspectBackup(file, backupPass.trim() || undefined);
       setInspection(result); setRestoreOpen(true); setConfirmText(''); setRestoreMode('REPLACE');
     } catch (error) { toast(error instanceof Error ? error.message : '备份校验失败', 'error'); }
     finally { setBusy(''); if (fileRef.current) fileRef.current.value = ''; }
@@ -308,15 +314,18 @@ export function DataPage() {
     <div className="data-action-grid">
       <Card className="data-action-card">
         <div className="data-action-icon"><Download size={24} /></div>
-        <h3>完整备份</h3><p>包含全部业务记录、版本、审计、同步队列和原始文件，带 SHA-256 校验清单。</p>
+        <h3>完整备份</h3><p>包含全部业务记录、版本、审计、同步队列和原始文件，带 SHA-256 校验清单。填写口令后备份包将使用 AES-256-GCM 加密。</p>
+        <input className="input" type="password" value={backupPass} onChange={(e) => setBackupPass(e.target.value)}
+          placeholder="备份口令（可选，至少 6 位，恢复时需输入同一口令）" aria-label="备份口令" autoComplete="new-password"
+          style={{ marginBottom: 8 }} />
         <Button variant="primary" loading={busy === 'backup'} onClick={backup}>导出完整备份</Button>
         {progress && <div className="cell-secondary" style={{ marginTop: 8 }}>{progress}</div>}
       </Card>
       <Card className="data-action-card">
         <div className="data-action-icon orange"><RotateCcw size={24} /></div>
-        <h3>从备份恢复</h3><p>先校验格式、版本与文件哈希。支持完整替换和按主键增量合并；替换前请再次备份当前数据。</p>
+        <h3>从备份恢复</h3><p>先校验格式、版本与文件哈希。支持完整替换和按主键增量合并；加密备份需在上方填写同一口令。替换前请再次备份当前数据。</p>
         <Button loading={busy === 'inspect'} icon={<Upload size={14} />} onClick={() => fileRef.current?.click()}>选择备份包</Button>
-        <input ref={fileRef} type="file" accept=".zip" aria-label="选择要恢复的备份包" className="native-file-input" onChange={(e) => void chooseFile(e.target.files?.[0])} />
+        <input ref={fileRef} type="file" accept=".zip,.clinicbak" aria-label="选择要恢复的备份包" className="native-file-input" onChange={(e) => void chooseFile(e.target.files?.[0])} />
         {lastRestored && <div className="cell-secondary" style={{ marginTop: 8 }}>上次恢复：{formatDate(lastRestored, true)}</div>}
       </Card>
       <Card className="data-action-card">
