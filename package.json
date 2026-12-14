@@ -1,0 +1,83 @@
+{
+  "name": "clinic-workstation",
+  "private": true,
+  "version": "0.1.1",
+  "type": "module",
+  "description": "口腔门诊临床协作工作台：患者、就诊、牙周、影像资料与报告，本地优先存储。",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5180",
+    "build": "tsc -b --force && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 5180",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "desktop": "electron .",
+    "dist:win": "npm run build && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.clinic.workstation",
+    "productName": "口腔临床工作台",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "ClinicWorkstation",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "口腔临床工作台",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "ClinicWorkstation-Setup-${version}.${ext}"
+    }
+  },
+  "dependencies": {
+    "@cornerstonejs/core": "^5.29.5",
+    "@cornerstonejs/dicom-image-loader": "^5.29.5",
+    "@cornerstonejs/metadata": "^5.29.5",
+    "dayjs": "^1.11.13",
+    "dexie": "^4.0.11",
+    "dexie-react-hooks": "^1.1.7",
+    "fflate": "^0.8.2",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-grid-layout": "^1.5.2",
+    "react-router-dom": "^6.28.1",
+    "three": "^0.171.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/react-grid-layout": "^1.3.5",
+    "@types/three": "^0.171.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}

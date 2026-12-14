@@ -1,0 +1,274 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { useNavigate } from 'react-router-dom';
+import {
+  ArrowRight, Building2, CheckCircle2, Database, KeyRound, Pencil, Plus,
+  Save, Settings2, ShieldCheck, UserCog, UsersRound,
+} from 'lucide-react';
+import { CLINIC_ID, db } from '@/data/db';
+import type { User, UserRole } from '@/domain/types';
+import { ROLE_LABELS } from '@/domain/labels';
+import { saveClinicProfile, saveStaff } from '@/services/clinicService';
+import { saveClinicThresholds } from '@/services/perioService';
+import { useSession } from '@/services/session';
+import { AuditPage } from './AuditPage';
+import { DataPage } from './DataPage';
+import { Badge, Button, Card, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
+
+export function ClinicInfoPage() {
+  const { currentUser, isAdmin } = useSession();
+  const { toast } = useToast();
+  const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
+  const [form, setForm] = useState({ name: '', shortName: '', code: '', phone: '', region: '', address: '', businessHours: '', chairCount: '3' });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!clinic) return;
+    setForm({
+      name: clinic.name,
+      shortName: clinic.shortName ?? '',
+      code: clinic.code,
+      phone: clinic.phone ?? '',
+      region: clinic.region ?? '',
+      address: clinic.address ?? '',
+      businessHours: clinic.businessHours ?? '',
+      chairCount: clinic.chairCount ? String(clinic.chairCount) : '',
+    });
+  }, [clinic]);
+
+  const update = (key: keyof typeof form, value: string) => setForm((before) => ({ ...before, [key]: value }));
+
+  const save = async () => {
+    if (!currentUser) return;
+    setSaving(true); setError('');
+    try {
+      await saveClinicProfile({
+        name: form.name,
+        shortName: form.shortName,
+        phone: form.phone,
+        region: form.region,
+        address: form.address,
+        businessHours: form.businessHours,
+        chairCount: form.chairCount ? Number(form.chairCount) : undefined,
+      }, currentUser.id);
+      toast('诊所基础信息已保存');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <div className="management-page">
+    <PageHeader
+      title="诊所信息"
+      description="维护门诊基础档案。名称和简称会显示在顶栏，其余资料用于内部管理；当前不会自动生成正式病历或报告抬头。"
+      actions={<Button variant="primary" icon={<Save size={15} />} loading={saving} disabled={!isAdmin} onClick={() => void save()}>保存资料</Button>}
+    />
+    {!isAdmin && <Notice tone="orange">当前为非管理员角色，仅可查看诊所资料。请在右上角切换至“王管理员”后修改。</Notice>}
+    {error && <Notice tone="red">{error}</Notice>}
+    <Card>
+      <div className="card-header"><div><div className="card-title">基础信息</div><span className="card-extra">诊所编码由本地工作区初始化，不可自行修改</span></div><Badge tone="gray">本地单门店</Badge></div>
+      <div className="card-body">
+        <div className="form-grid management-profile-grid">
+          <Field label="诊所全称" required><input className="input" value={form.name} disabled={!isAdmin} onChange={(event) => update('name', event.target.value)} placeholder="如：天津河西世佳口腔诊所" /></Field>
+          <Field label="诊所简称" hint="显示在左上角顶栏，留空则使用全称"><input className="input" value={form.shortName} disabled={!isAdmin} onChange={(event) => update('shortName', event.target.value)} placeholder="如：世佳口腔" /></Field>
+          <Field label="诊所编码"><input className="input mono" value={form.code} disabled /></Field>
+          <Field label="联系电话"><input className="input" value={form.phone} disabled={!isAdmin} onChange={(event) => update('phone', event.target.value)} placeholder="座机或手机号" /></Field>
+          <Field label="所在地区"><input className="input" value={form.region} disabled={!isAdmin} onChange={(event) => update('region', event.target.value)} placeholder="如：天津市河西区" /></Field>
+          <Field label="牙椅数量" hint="用于运营概览的同时开放工位上限，不用于椅位冲突校验"><input className="input" type="number" min={1} max={100} value={form.chairCount} disabled={!isAdmin} onChange={(event) => update('chairCount', event.target.value)} /></Field>
+          <Field label="营业时间"><input className="input" value={form.businessHours} disabled={!isAdmin} onChange={(event) => update('businessHours', event.target.value)} placeholder="如：周一至周日 07:00–19:30" /></Field>
+          <Field label="详细地址"><input className="input" value={form.address} disabled={!isAdmin} onChange={(event) => update('address', event.target.value)} placeholder="街道、门牌号及楼层" /></Field>
+        </div>
+      </div>
+    </Card>
+    <div className="management-info-grid">
+      <Card>
+        <div className="card-header"><div className="card-title">尚未接入的门店资料</div><Building2 size={16} color="#8a96a5" /></div>
+        <div className="card-body">
+          <p className="management-muted">营业执照、医疗机构执业许可证、诊所标识、患者自助登记二维码和制度文件，需要单独的影像存储、预览与下载流程。本页不展示虚构资质或二维码。</p>
+        </div>
+      </Card>
+      <Card>
+        <div className="card-header"><div className="card-title">预约与排班边界</div><Settings2 size={16} color="#8a96a5" /></div>
+        <div className="card-body">
+          <p className="management-muted">营业时间目前仅存档，不会自动推算每日开诊工时；牙椅数量用于运营概览的使用率上限，但不会改变预约看板或椅位冲突校验。使用率的开放工时来自“排班”页的医生出诊时段；具体椅位可在预约或就诊记录中手工填写。</p>
+        </div>
+      </Card>
+    </div>
+  </div>;
+}
+
+const ROLE_OPTIONS = Object.entries(ROLE_LABELS) as Array<[UserRole, string]>;
+
+export function HrManagementPage() {
+  const { currentUser, isAdmin } = useSession();
+  const { toast } = useToast();
+  const allUsers = useLiveQuery(() => db.users.toArray(), [], []) ?? [];
+  const [includeInactive, setIncludeInactive] = useState(true);
+  const [editing, setEditing] = useState<User | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [busyId, setBusyId] = useState('');
+
+  const users = useMemo(() => allUsers.filter((user) => includeInactive || user.active), [allUsers, includeInactive]);
+
+  const toggleActive = async (user: User) => {
+    if (!currentUser) return;
+    setBusyId(user.id);
+    try {
+      await saveStaff({ id: user.id, name: user.name, role: user.role, title: user.title, active: !user.active }, currentUser.id);
+      toast(user.active ? `${user.name} 已停用` : `${user.name} 已启用`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '操作失败', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  return <div className="management-page">
+    <PageHeader title="人事管理" description="维护本机员工、岗位职称和操作角色。员工停用后不能再切换为当前操作员，历史审计仍保留原姓名关联。"
+      actions={<Button variant="primary" icon={<Plus size={15} />} disabled={!isAdmin} onClick={() => setCreating(true)}>新增员工</Button>} />
+    <Notice tone="red" icon={<KeyRound size={16} />}>当前员工切换只是本地流程演示，没有密码、登录会话或服务端鉴权；这里不是完整的人力资源系统，不包含考勤、排班、薪酬、社保和绩效。</Notice>
+    <Card>
+      <div className="card-header">
+        <div className="card-title">员工与角色 <span className="finance-count">{allUsers.filter((user) => user.active).length} 名启用</span></div>
+        <label className="checkbox-line"><input type="checkbox" checked={includeInactive} onChange={(event) => setIncludeInactive(event.target.checked)} />显示已停用</label>
+      </div>
+      <div className="table-wrap">
+        <table className="data-table management-staff-table">
+          <thead><tr><th>员工</th><th>岗位 / 职称</th><th>操作角色</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>{users.map((user) => <tr key={user.id} className={user.active ? '' : 'row-inactive'}>
+            <td><div className="management-person"><span className="avatar" style={{ background: user.color, color: '#fff' }}>{user.initials}</span><div><strong>{user.name}</strong><span className="cell-secondary mono">{user.id}</span></div></div></td>
+            <td>{user.title}</td>
+            <td><Badge tone={user.role === 'ADMIN' ? 'purple' : user.role === 'DENTIST' ? 'blue' : 'gray'}>{ROLE_LABELS[user.role]}</Badge></td>
+            <td>{user.active ? <Badge tone="green">启用</Badge> : <Badge tone="gray">已停用</Badge>}{user.id === currentUser?.id && <div className="cell-secondary">当前操作员</div>}</td>
+            <td><div className="table-actions">
+              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={!isAdmin} onClick={() => setEditing(user)}>编辑</Button>
+              <Button size="sm" variant="link" loading={busyId === user.id} disabled={!isAdmin} onClick={() => void toggleActive(user)}>{user.active ? '停用' : '启用'}</Button>
+            </div></td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <div className="table-summary"><span>显示 {users.length} / {allUsers.length} 名员工</span><span>至少保留一名启用的门诊管理员</span></div>
+    </Card>
+    <StaffModal open={creating || !!editing} staff={editing} onClose={() => { setCreating(false); setEditing(null); }} onSaved={() => { setCreating(false); setEditing(null); }} />
+  </div>;
+}
+
+function StaffModal({ open, staff, onClose, onSaved }: { open: boolean; staff: User | null; onClose: () => void; onSaved: () => void }) {
+  const { currentUser } = useSession();
+  const { toast } = useToast();
+  const [name, setName] = useState('');
+  const [title, setTitle] = useState('');
+  const [role, setRole] = useState<UserRole>('DENTIST');
+  const [active, setActive] = useState(true);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(staff?.name ?? '');
+    setTitle(staff?.title ?? '');
+    setRole(staff?.role ?? 'DENTIST');
+    setActive(staff?.active ?? true);
+    setError('');
+  }, [open, staff]);
+
+  const submit = async () => {
+    if (!currentUser) return;
+    setSaving(true); setError('');
+    try {
+      await saveStaff({ id: staff?.id, name, title, role, active }, currentUser.id);
+      toast(staff ? '员工资料已更新' : '员工已新增');
+      onSaved();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <Modal open={open} onClose={onClose} title={staff ? `编辑员工 · ${staff.name}` : '新增本机员工'} width={560}
+    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={saving} onClick={() => void submit()}>保存员工</Button></>}>
+    <div className="form-grid">
+      <Field label="员工姓名" required><input className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="真实姓名或内部工号名称" /></Field>
+      <Field label="岗位 / 职称" required><input className="input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="如：主治医师 · 全科" /></Field>
+      <Field label="操作角色"><select className="select" value={role} onChange={(event) => setRole(event.target.value as UserRole)}>{ROLE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+      <Field label="账号状态"><label className="checkbox-line management-active-check"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />允许切换为当前操作员</label></Field>
+    </div>
+    <div style={{ marginTop: 14 }}><Notice tone="gray">角色用于本地操作边界提示，不等于安全认证。新增员工不会创建密码或登录凭据。</Notice></div>
+    {error && <div style={{ marginTop: 12 }}><Notice tone="red">{error}</Notice></div>}
+  </Modal>;
+}
+
+export function PracticeManagementPage() {
+  const { currentUser, isAdmin } = useSession();
+  const { toast } = useToast();
+  const navigate = useNavigate();
+  const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
+  const [attention, setAttention] = useState(4);
+  const [deep, setDeep] = useState(6);
+  const [stable, setStable] = useState(1);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!clinic) return;
+    setAttention(clinic.periodontalThresholds.attentionPpd);
+    setDeep(clinic.periodontalThresholds.deepPpd);
+    setStable(clinic.periodontalThresholds.stableChangeMm);
+  }, [clinic]);
+
+  const save = async () => {
+    if (!currentUser) return;
+    setSaving(true);
+    try {
+      await saveClinicThresholds({ attentionPpd: attention, deepPpd: deep, stableChangeMm: stable }, currentUser.id);
+      toast('诊疗统计阈值已保存');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '保存失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <div className="management-page">
+    <PageHeader title="诊所管理" description="配置诊疗提示阈值和查看当前门店运行概况。经营分析、库存和加工进度仍保留在原业务模块。" />
+    <div className="management-entry-grid">
+      <button type="button" onClick={() => navigate('/analytics')}><UsersRound size={19} /><span><strong>运营概览</strong><small>就诊、建档、牙周和报告统计</small></span><ArrowRight size={15} /></button>
+      <button type="button" onClick={() => navigate('/finance')}><Database size={19} /><span><strong>财务分析</strong><small>实际收款、付款与现金流</small></span><ArrowRight size={15} /></button>
+      <button type="button" onClick={() => navigate('/inventory')}><Settings2 size={19} /><span><strong>库房管理</strong><small>物资库存与出入库流水</small></span><ArrowRight size={15} /></button>
+    </div>
+    <Card>
+      <div className="card-header"><div><div className="card-title">牙周提示与对比阈值</div><span className="card-extra">门诊级配置，修改写入审计，不回写历史报告</span></div><Badge tone="orange">非诊断标准</Badge></div>
+      <div className="card-body">
+        <Notice tone="orange">PPD ≥4 mm 仅作为复查提示，不能单独用于牙周炎诊断、分期或疗效判断。请结合 CAL、影像、病史和医生检查。</Notice>
+        <div className="threshold-grid" style={{ marginTop: 16 }}>
+          <Field label="关注阈值（mm）" hint="PPD 大于或等于该值计入关注位点"><input type="number" min={1} max={20} className="input" value={attention} disabled={!isAdmin} onChange={(event) => setAttention(Number(event.target.value))} /></Field>
+          <Field label="深袋提示阈值（mm）" hint="默认 ≥6 mm，仍需医生复核"><input type="number" min={1} max={20} className="input" value={deep} disabled={!isAdmin} onChange={(event) => setDeep(Number(event.target.value))} /></Field>
+          <Field label="稳定变化阈值（mm）" hint="|ΔPPD| ≤ 该值判为稳定，默认 1"><input type="number" min={0} max={10} step={0.5} className="input" value={stable} disabled={!isAdmin} onChange={(event) => setStable(Number(event.target.value))} /></Field>
+        </div>
+        <div className="form-actions" style={{ marginTop: 16 }}><Button variant="primary" icon={<Save size={14} />} loading={saving} disabled={!isAdmin} onClick={() => void save()}>保存阈值</Button></div>
+        {!isAdmin && <div className="cell-secondary" style={{ marginTop: 8 }}>仅门诊管理员可修改阈值，请先切换操作员。</div>}
+      </div>
+    </Card>
+  </div>;
+}
+
+export function ManagementDataPage() {
+  return <div className="management-page"><DataPage /></div>;
+}
+
+export function SecurityManagementPage() {
+  const auditCount = useLiveQuery(() => db.auditEvents.count(), [], 0);
+  const userCount = useLiveQuery(() => db.users.filter((user) => user.active).count(), [], 0);
+  return <div className="management-page">
+    <PageHeader title="安全管理" description="查看本地操作审计、当前角色边界和数据安全说明。审计日志可在下方直接筛选与导出。" />
+    <div className="management-security-grid">
+      <Card><div className="card-body"><div className="management-security-item"><ShieldCheck size={20} /><div><strong>{auditCount} 条审计事件</strong><span>关键业务新增、修改、作废、导出与恢复留痕</span></div><CheckCircle2 size={16} /></div></div></Card>
+      <Card><div className="card-body"><div className="management-security-item"><UserCog size={20} /><div><strong>{userCount} 名启用员工</strong><span>本地角色切换不是登录认证，正式联网前必须接入身份系统</span></div><KeyRound size={16} /></div></div></Card>
+    </div>
+    <Notice tone="orange">当前数据保存在本机 IndexedDB，未启用数据库加密或登录鉴权。清理浏览器数据前请先导出完整备份；备份包含敏感病历，应加密保存并控制访问。</Notice>
+    <div className="management-audit-wrap"><AuditPage /></div>
+  </div>;
+}

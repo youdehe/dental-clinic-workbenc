@@ -1,0 +1,810 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  ChevronDown, ChevronRight, Factory, ImagePlus, Plus, Quote, Search, Settings2, Sparkles, X,
+} from 'lucide-react';
+import { CLINIC_ID, db } from '@/data/db';
+import { VISIT_TYPE_LABELS } from '@/domain/labels';
+import type {
+  ClinicalAsset, Encounter, LabOrder, Patient, RecordTemplate, RecordTemplateCategory, RecordTextField, VisitType,
+} from '@/domain/types';
+import { labOrderDisplayName, labOrderQuantity } from '@/domain/labOrder';
+import { ageFromBirthDate, formatDate, nowIso, todayLocal } from '@/services/id';
+import { saveEncounter } from '@/services/patientService';
+import {
+  RECORD_FIELD_KEYS, RECORD_FIELD_LABELS,
+  RECORD_TEMPLATE_CATEGORIES, applyTemplateText, getRecordFieldSettings, saveRecordTemplate,
+} from '@/services/recordSettingsService';
+import { getAssetObjectUrl, importClinicalAsset } from '@/services/assetService';
+import { useSession } from '@/services/session';
+import { Badge, Button, useToast } from '@/components/ui';
+import { DateTimePicker } from '@/components/DateTimePicker';
+import { LAB_STATUS_LABELS, LAB_STATUS_TONES } from '@/services/labService';
+import { LabOrderFormModal } from '@/pages/LabOrdersPage';
+import { TOOTH_RANGES, ToothQuadrantChart, ToothQuadrantMap, toothRangeCodes } from '@/components/ToothQuadrant';
+import femaleAvatar from '@/assets/patient-female.png';
+import maleAvatar from '@/assets/patient-male.png';
+
+const EMPTY_VALUES: Record<RecordTextField, string> = {
+  chiefComplaint: '', presentIllness: '', pastHistory: '', allergies: '',
+  oralExam: '', auxiliaryExam: '', diagnosis: '',
+  treatmentPlan: '', treatment: '', orders: '', notes: '',
+};
+
+const FIELD_LIMIT = 500;
+
+const TOOTH_PREFIX_RE = /^\s*([0-9]{2}[A-Za-z]*(?:\s*[、,，]\s*[0-9]{2}[A-Za-z]*)*)\s*[：:]\s*/;
+const TOOTH_FIELDS: RecordTextField[] = ['oralExam', 'auxiliaryExam', 'diagnosis', 'treatmentPlan', 'treatment'];
+/** 病历文本里的牙位前缀可带牙面字母，如「21B、26MO：」。 */
+const splitToothTokens = (text?: string) => {
+  const match = (text ?? '').match(TOOTH_PREFIX_RE);
+  return match ? match[1].split(/[、,，\s]+/).filter(Boolean) : [];
+};
+const splitTeeth = (text?: string) => splitToothTokens(text).map((token) => token.replace(/\D/g, '')).filter(Boolean);
+/** 从牙位前缀还原每颗牙的牙面标记（B/L/O/M/D）。 */
+const splitToothMarks = (text?: string) => {
+  const marks: Record<string, string[]> = {};
+  splitToothTokens(text).forEach((token) => {
+    const code = token.replace(/\D/g, '');
+    const letters = (token.match(/[A-Za-z]+/)?.[0] ?? '').toUpperCase().split('').filter(Boolean);
+    if (code && letters.length) marks[code] = letters;
+  });
+  return marks;
+};
+
+function toInputDateTime(value?: string) {
+  const date = value ? new Date(value) : new Date();
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (input: number) => String(input).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function escapeHtml(value?: string) {
+  return (value ?? '').replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[char] as string));
+}
+
+function rowHasContent(item: Record<string, string | undefined>) {
+  return RECORD_FIELD_KEYS.some((key) => item[key]?.trim());
+}
+
+export function RecordDrawer({
+  open, patient, encounter, onClose, onSaved,
+}: {
+  open: boolean;
+  patient?: Patient;
+  encounter?: Encounter | null;
+  onClose: () => void;
+  onSaved?: (encounter: Encounter) => void;
+}) {
+  const navigate = useNavigate();
+  const { currentUser, users } = useSession();
+  const { toast } = useToast();
+  const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
+  const templates = useLiveQuery(() => db.recordTemplates.filter((item) => item.active).toArray(), [], []) ?? [];
+  const templateTypes = useLiveQuery(() => db.recordTemplateTypes.orderBy('sortOrder').toArray(), [], []) ?? [];
+  const templateTypeNames = templateTypes.length ? templateTypes.map((item) => item.name) : RECORD_TEMPLATE_CATEGORIES;
+  const history = useLiveQuery(
+    () => patient ? db.encounters.where('patientId').equals(patient.id).toArray() : Promise.resolve([] as Encounter[]),
+    [patient?.id],
+    [] as Encounter[],
+  );
+  const assets = useLiveQuery(
+    () => encounter
+      ? db.assets.where('encounterId').equals(encounter.id)
+        .and((item) => !item.deletedAt && item.mimeType.startsWith('image/'))
+        .toArray()
+      : Promise.resolve([] as ClinicalAsset[]),
+    [encounter?.id],
+    [] as ClinicalAsset[],
+  );
+  // 只读取明确关联本次就诊的加工单；仅关联患者的旧单不会混入本次病历。
+  const linkedLabOrders = useLiveQuery(
+    () => encounter
+      ? db.labOrders.where('encounterId').equals(encounter.id).reverse().sortBy('createdAt')
+      : Promise.resolve([] as LabOrder[]),
+    [encounter?.id],
+    [] as LabOrder[],
+  );
+
+  const [values, setValues] = useState<Record<RecordTextField, string>>(EMPTY_VALUES);
+  const [visitType, setVisitType] = useState<VisitType>('FOLLOW_UP');
+  const [visitedAt, setVisitedAt] = useState('');
+  const [dentistId, setDentistId] = useState('');
+  const [nurseId, setNurseId] = useState('');
+  const [sideTab, setSideTab] = useState<'template' | 'history' | 'ai'>('template');
+  const [keyword, setKeyword] = useState('');
+  const [openTemplateId, setOpenTemplateId] = useState('');
+  const [openHistoryId, setOpenHistoryId] = useState('');
+  const [expandedCategories, setExpandedCategories] = useState<RecordTemplateCategory[]>([]);
+  const [previews, setPreviews] = useState<Array<{ id: string; url: string; name: string }>>([]);
+  const [toothPicker, setToothPicker] = useState<{ field: RecordTextField; x: number; y: number } | null>(null);
+  const [toothMap, setToothMap] = useState<Record<string, string[]>>({});
+  /** 每颗牙选中的牙面（B/L/O/M/D），随牙位一起写进病历的牙位前缀。 */
+  const [toothMarks, setToothMarks] = useState<Record<string, string[]>>({});
+  const [templateModal, setTemplateModal] = useState(false);
+  const [templateName, setTemplateName] = useState('');
+  const [templateCategory, setTemplateCategory] = useState<RecordTemplateCategory>('');
+  const [addLabAfterSave, setAddLabAfterSave] = useState(false);
+  const [labFormOpen, setLabFormOpen] = useState(false);
+  const [labEditing, setLabEditing] = useState<LabOrder | null>(null);
+  const [labReturnAction, setLabReturnAction] = useState<'none' | 'close-record'>('none');
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const fieldSettings = getRecordFieldSettings(clinic, visitType);
+  const visibleFieldKeys = RECORD_FIELD_KEYS.filter((key) => fieldSettings.fields[key].visible);
+  const dentists = users.filter((user) => ['DENTIST', 'ADMIN'].includes(user.role) && user.active);
+  const nurses = users.filter((user) => user.role === 'ASSISTANT' && user.active);
+  const doctorName = users.find((user) => user.id === dentistId)?.name ?? '';
+  const isAdmin = currentUser?.role === 'ADMIN';
+
+  useEffect(() => {
+    if (!open) return;
+    setValues({
+      chiefComplaint: encounter?.chiefComplaint ?? '',
+      presentIllness: encounter?.presentIllness ?? '',
+      pastHistory: encounter?.pastHistory ?? '',
+      allergies: encounter?.allergies ?? '',
+      oralExam: encounter?.oralExam ?? '',
+      auxiliaryExam: encounter?.auxiliaryExam ?? '',
+      diagnosis: encounter?.diagnosis ?? '',
+      treatmentPlan: encounter?.treatmentPlan ?? '',
+      treatment: encounter?.treatment ?? '',
+      orders: encounter?.orders ?? '',
+      notes: encounter?.notes ?? '',
+    });
+    setVisitType(encounter?.visitType ?? 'FOLLOW_UP');
+    setVisitedAt(toInputDateTime(encounter?.scheduledAt));
+    setDentistId(encounter?.dentistId ?? dentists[0]?.id ?? '');
+    setNurseId(encounter?.nurseId ?? '');
+    setSideTab('template');
+    setKeyword('');
+    setOpenTemplateId('');
+    setOpenHistoryId('');
+    setExpandedCategories([encounter?.visitType === 'NEW' ? '初诊' : '复诊']);
+    setToothPicker(null);
+    setToothMap({
+      oralExam: splitTeeth(encounter?.oralExam),
+      auxiliaryExam: splitTeeth(encounter?.auxiliaryExam),
+      diagnosis: splitTeeth(encounter?.diagnosis),
+      treatmentPlan: splitTeeth(encounter?.treatmentPlan),
+      treatment: splitTeeth(encounter?.treatment),
+      chiefComplaint: [], presentIllness: [], pastHistory: [], allergies: [], orders: [], notes: [],
+    } as Record<string, string[]>);
+    setToothMarks(TOOTH_FIELDS.reduce((acc, field) => ({ ...acc, ...splitToothMarks(encounter?.[field]) }), {} as Record<string, string[]>));
+    setTemplateModal(false);
+    setAddLabAfterSave(false);
+    setLabFormOpen(false);
+    setLabEditing(null);
+    setLabReturnAction('none');
+    // 打开时仅按当前就诊快照初始化，编辑过程中的输入不再被外部刷新覆盖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, encounter?.id]);
+
+  useEffect(() => {
+    let alive = true;
+    const created: string[] = [];
+    Promise.all(assets.map(async (asset) => {
+      const url = await getAssetObjectUrl(asset);
+      if (!url) return null;
+      created.push(url);
+      return { id: asset.id, url, name: asset.fileName };
+    })).then((list) => {
+      if (alive) setPreviews(list.filter((item): item is { id: string; url: string; name: string } => !!item));
+    });
+    return () => {
+      alive = false;
+      created.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [assets]);
+
+  useEffect(() => {
+    if (!toothPicker) return;
+    const close = (event: MouseEvent) => {
+      if (!(event.target as HTMLElement).closest('.tq-pop') && !(event.target as HTMLElement).closest('.tq-map')) {
+        setToothPicker(null);
+      }
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [toothPicker]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !templateModal && !labFormOpen) onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, templateModal, labFormOpen, onClose]);
+
+  const filteredTemplates = useMemo(() => {
+    const query = keyword.trim().toLowerCase();
+    return templates
+      .filter((item) => !query
+        || item.name.toLowerCase().includes(query)
+        || RECORD_FIELD_KEYS.some((key) => item[key]?.toLowerCase().includes(query)))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  }, [templates, keyword]);
+
+  const templateGroups = useMemo(() => {
+    const known = new Set(templateTypeNames);
+    const groups = templateTypeNames.map((category) => ({ category, items: filteredTemplates.filter((item) => item.category === category) }));
+    // 兼容历史模板中未登记为类型的分类，避免模板在侧栏不可见。
+    const extras = [...new Set(filteredTemplates.map((item) => item.category))]
+      .filter((category) => category && !known.has(category))
+      .map((category) => ({ category, items: filteredTemplates.filter((item) => item.category === category) }));
+    return [...groups, ...extras].filter((group) => group.items.length > 0);
+  }, [filteredTemplates, templateTypeNames]);
+
+  const historyRecords = useMemo(() => history
+    .filter((item) => item.id !== encounter?.id && rowHasContent(item as unknown as Record<string, string | undefined>))
+    .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
+    .slice(0, 20), [history, encounter?.id]);
+
+  if (!open) return null;
+
+  const setField = (key: RecordTextField, value: string) => {
+    setValues((before) => ({ ...before, [key]: value }));
+  };
+
+  const hasContent = RECORD_FIELD_KEYS.some((key) => values[key].trim());
+
+  const mergeText = (key: RecordTextField, content?: string) => {
+    if (!content?.trim()) return false;
+    const applied = applyTemplateText(content, { patientName: patient?.name, date: todayLocal(), dentistName: doctorName });
+    setValues((before) => ({
+      ...before,
+      [key]: before[key].trim() ? `${before[key].trimEnd()}\n${applied}` : applied,
+    }));
+    return true;
+  };
+
+  const applyAll = (template: RecordTemplate) => {
+    let count = 0;
+    RECORD_FIELD_KEYS.forEach((key) => { if (mergeText(key, template[key])) count += 1; });
+    toast(count ? `已全部引用「${template.name}」，追加到 ${count} 个字段` : '该模板没有可引用的内容', count ? 'success' : 'info');
+  };
+
+  const openToothPicker = (key: RecordTextField, target: HTMLButtonElement) => {
+    const rect = target.getBoundingClientRect();
+    setToothPicker((before) => before?.field === key ? null : {
+      field: key,
+      x: Math.max(8, Math.min(rect.left, window.innerWidth - 500)),
+      y: Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 340)),
+    });
+  };
+
+  const applyTeeth = (field: RecordTextField, teeth: string[]) => {
+    const sorted = [...new Set(teeth)].sort((a, b) => Number(a) - Number(b));
+    setToothMap((before) => ({ ...before, [field]: sorted }));
+    setValues((before) => {
+      const rest = (before[field] ?? '').replace(TOOTH_PREFIX_RE, '');
+      const tokens = sorted.map((code) => `${code}${(toothMarks[code] ?? []).join('')}`);
+      const prefix = tokens.length ? `${tokens.join('、')}：` : '';
+      return { ...before, [field]: `${prefix}${rest}` };
+    });
+  };
+
+  /** 点选牙位只更新牙位图，不写病历文本；写入发生在点「同步牙位」时。 */
+  const markTeeth = (field: RecordTextField, teeth: string[]) => {
+    const sorted = [...new Set(teeth)].sort((a, b) => Number(a) - Number(b));
+    setToothMap((before) => ({ ...before, [field]: sorted }));
+  };
+
+  /** 同步牙位：把当前选择的牙位一次性写入全部可带牙位的病历字段（口腔检查、辅助检查、诊断、治疗方案、处置）。 */
+  const syncTeethAcrossFields = () => {
+    if (!toothPicker) return;
+    const teeth = toothMap[toothPicker.field] ?? [];
+    TOOTH_FIELDS
+      .filter((field) => visibleFieldKeys.includes(field))
+      .forEach((field) => applyTeeth(field, teeth));
+    setToothPicker(null);
+  };
+
+  /** 保存当前病历正文；直接添加入口也复用它，避免加工单关联尚未保存的内容。 */
+  const saveRecord = async (): Promise<Encounter | null> => {
+    if (!currentUser) return null;
+    if (!encounter) {
+      toast('请先为该患者建立本次就诊，再书写病历。', 'info');
+      return null;
+    }
+    if (!hasContent) {
+      toast('请至少填写一项病历内容后再保存。', 'error');
+      return null;
+    }
+    setSaving(true);
+    try {
+      const start = new Date(visitedAt);
+      const saved = await saveEncounter({
+        ...encounter,
+        dentistId: dentistId || encounter.dentistId,
+        nurseId: nurseId || undefined,
+        visitType,
+        scheduledAt: Number.isNaN(start.getTime()) ? encounter.scheduledAt : start.toISOString(),
+        ...values,
+        // 只有点击病历抽屉的保存 / 保存并打印，才更新病历完成状态。
+        recordWrittenAt: nowIso(),
+        recordHasContent: hasContent,
+      }, currentUser.id);
+      toast('病历已保存');
+      onSaved?.(saved);
+      return saved;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '病历保存失败', 'error');
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const persist = async (print: boolean) => {
+    const saved = await saveRecord();
+    if (!saved) return;
+    if (print) printRecord(patient, saved, values, doctorName);
+    if (addLabAfterSave) {
+      // 先保存病历，再叠加加工单弹窗；取消加工单不会丢失已保存的病历。
+      setLabEditing(null);
+      setLabReturnAction('close-record');
+      setLabFormOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const uploadImages = async (files: FileList | null) => {
+    if (!files?.length || !currentUser || !encounter || !patient) return;
+    setUploading(true);
+    try {
+      let done = 0;
+      for (const file of Array.from(files)) {
+        await importClinicalAsset({
+          file, patientId: patient.id, encounterId: encounter.id,
+          category: 'INTRAORAL_PHOTO', examinedAt: todayLocal(),
+        }, currentUser.id);
+        done += 1;
+      }
+      toast(`已上传 ${done} 张影像并绑定本次就诊`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '影像上传失败', 'error');
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const saveAsTemplate = async () => {
+    if (!currentUser) return;
+    setSaving(true);
+    try {
+      await saveRecordTemplate({
+        name: templateName.trim(), category: templateCategory || templateTypeNames[0] || '', active: true, ...values,
+      }, currentUser.id);
+      toast('已另存为病历模板');
+      setTemplateModal(false);
+      setTemplateName('');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '模板保存失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openNewLabOrder = async () => {
+    if (!encounter || !patient) {
+      toast('请先建立本次就诊并选择患者，再添加加工单。', 'info');
+      return;
+    }
+    // 有未保存正文时先保存；空白病历不阻塞仅关联本次就诊的加工单录入。
+    if (hasContent) {
+      const saved = await saveRecord();
+      if (!saved) return;
+    }
+    setLabEditing(null);
+    setLabReturnAction('none');
+    setLabFormOpen(true);
+  };
+
+  const age = patient ? ageFromBirthDate(patient.birthDate, patient.age) : null;
+  const patientTags = [
+    history.filter((item) => ['ARRIVED', 'IN_PROGRESS', 'COMPLETED'].includes(item.status)).length > 1
+      ? { label: '老', tone: 'old', title: '老患者' } : null,
+    history.some((item) => item.status === 'BOOKED' && new Date(item.scheduledAt).getTime() > Date.now())
+      ? { label: '约', tone: 'booked', title: '有预约' } : null,
+    assets.length ? { label: '影', tone: 'image', title: '本次就诊有影像' } : null,
+    patient?.allergies ? { label: '注', tone: 'warn', title: patient.allergies } : null,
+  ].filter((item): item is { label: string; tone: string; title: string } => !!item);
+
+  return (
+    <div className="record-overlay" role="dialog" aria-modal="true" aria-label="病历书写">
+      <div className="record-panel">
+        <header className="record-head">
+          <strong>{encounter ? '新增病历' : '病历书写'}</strong>
+          <button type="button" className="record-close" aria-label="关闭病历" onClick={onClose}><X size={18} /></button>
+        </header>
+
+        <div className="record-patient">
+          <img className="record-avatar" src={patient?.avatar || (patient?.gender === 'FEMALE' ? femaleAvatar : maleAvatar)} alt="" />
+          <b className="record-patient-name">{patient?.name ?? '未选择患者'}</b>
+          <span className="record-patient-tags">
+            {patientTags.map((tag) => <em key={tag.label} className={`tag-${tag.tone}`} title={tag.title}>{tag.label}</em>)}
+          </span>
+          <span className="record-meta">病历号：{patient?.chartNo ?? '—'}</span>
+          <span className="record-meta">手机号：{patient?.phone || '—'}</span>
+          <span className="record-meta">出生日期：{patient?.birthDate ? formatDate(patient.birthDate) : '未记录'}{age === null ? '' : ` · ${age}岁`}</span>
+          <button type="button" className="record-field-setting" onClick={() => { onClose(); navigate('/management/records'); }}>
+            <Settings2 size={12} />栏位设置
+          </button>
+        </div>
+
+        <div className="record-visit-row">
+          <span className="record-visit-field"><label><i>*</i>就诊类型</label>
+            <select value={visitType} onChange={(event) => setVisitType(event.target.value as VisitType)}>
+              {(Object.keys(VISIT_TYPE_LABELS) as VisitType[]).map((value) => <option key={value} value={value}>{VISIT_TYPE_LABELS[value]}</option>)}
+            </select>
+          </span>
+          <span className="record-visit-field"><label><i>*</i>就诊日期</label>
+            <DateTimePicker trigger="input" value={visitedAt} showTime onChange={(next) => setVisitedAt(next)} />
+          </span>
+          <span className="record-visit-field"><label><i>*</i>医生</label>
+            <select value={dentistId} onChange={(event) => setDentistId(event.target.value)}>
+              {dentists.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+            </select>
+          </span>
+          <button type="button" className="record-visit-gear" aria-label="病历字段设置" title="病历字段设置" onClick={() => { onClose(); navigate('/management/records'); }}><Settings2 size={15} /></button>
+          <span className="record-visit-break" aria-hidden="true" />
+          <span className="record-visit-field"><label>护士</label>
+            <select value={nurseId} onChange={(event) => setNurseId(event.target.value)}>
+              <option value="">请选择</option>
+              {nurses.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+            </select>
+          </span>
+        </div>
+
+        <div className="record-body">
+          <section className="record-form-scroll">
+            <div className="record-form">
+              {visibleFieldKeys.map((key) => {
+                const toothRow = TOOTH_FIELDS.includes(key);
+                const selected = toothMap[key] ?? [];
+                return <div className={`record-row${toothRow ? ' is-tooth' : ''}`} key={key}>
+                  <label className="record-row-label">{RECORD_FIELD_LABELS[key]}</label>
+                  <div className="record-field-main">
+                    <div className="record-field-line">
+                      {toothRow && <ToothQuadrantMap
+                        teeth={selected}
+                        marks={toothMarks}
+                        title={`为${RECORD_FIELD_LABELS[key]}选择牙位；选中后需点「同步牙位」才写入病历`}
+                        onClick={(event) => openToothPicker(key, event.currentTarget)}
+                      />}
+                      <div className="record-textarea-wrap">
+                        <textarea
+                          className="record-textarea"
+                          maxLength={FIELD_LIMIT}
+                          rows={1}
+                          value={values[key]}
+                          placeholder="请输入"
+                          onChange={(event) => setField(key, event.target.value)}
+                        />
+                      </div>
+                      {toothRow && <button
+                        type="button"
+                        className="record-plus"
+                        title="选择牙位"
+                        aria-label={`选择${RECORD_FIELD_LABELS[key]}牙位`}
+                        onClick={(event) => openToothPicker(key, event.currentTarget)}
+                      >+</button>}
+                    </div>
+                    <span className="record-counter">{values[key].length} / {FIELD_LIMIT}</span>
+                  </div>
+                </div>;
+              })}
+
+              <div className="record-row record-image-row">
+                <label className="record-row-label">影像</label>
+                <div className="record-row-input">
+                  <button type="button" className="record-upload" onClick={() => fileRef.current?.click()} disabled={uploading || !encounter}>
+                    <ImagePlus size={18} />
+                    <span>{uploading ? '上传中…' : '上传照片'}</span>
+                  </button>
+                  <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => void uploadImages(event.target.files)} />
+                  {!!previews.length && <div className="record-photo-strip">
+                    {previews.slice(0, 8).map((item) => <img key={item.id} src={item.url} alt={item.name} title={item.name} />)}
+                    {previews.length > 8 && <span className="record-photo-more">+{previews.length - 8}</span>}
+                  </div>}
+                </div>
+              </div>
+
+              <div className="record-row record-lab-row">
+                <label className="record-row-label">加工单</label>
+                <div className="record-lab-content">
+                  <div className="record-lab-toolbar">
+                    <label className="record-lab-check">
+                      <input
+                        type="checkbox"
+                        checked={addLabAfterSave}
+                        disabled={!encounter}
+                        onChange={(event) => setAddLabAfterSave(event.target.checked)}
+                      />
+                      <span>保存病历后添加加工单</span>
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<Plus size={13} />}
+                      disabled={!encounter || !patient || saving}
+                      onClick={() => void openNewLabOrder()}
+                    >{saving ? '保存病历中…' : '添加加工单'}</Button>
+                    <span className="record-lab-hint">自动关联本次就诊与病历，保存后同步到技加工模块</span>
+                  </div>
+                  {linkedLabOrders.length > 0 ? <div className="record-lab-list">
+                    {linkedLabOrders.map((order) => <div className="record-lab-item" key={order.id}>
+                      <span className="record-lab-icon"><Factory size={15} /></span>
+                      <div className="record-lab-main">
+                        <div>
+                          <button type="button" className="record-lab-no" onClick={() => { setLabEditing(order); setLabReturnAction('none'); setLabFormOpen(true); }}>{order.orderNo}</button>
+                          <Badge tone={LAB_STATUS_TONES[order.status]}>{LAB_STATUS_LABELS[order.status]}</Badge>
+                        </div>
+                        <p>{labOrderDisplayName(order)} · {order.labName} · 共 {labOrderQuantity(order)} 件{order.expectedAt ? ` · 预计 ${formatDate(order.expectedAt)}` : ''}</p>
+                      </div>
+                      {!['COMPLETED', 'CANCELLED'].includes(order.status) && <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => { setLabEditing(order); setLabReturnAction('none'); setLabFormOpen(true); }}
+                      >编辑</Button>}
+                    </div>)}
+                  </div> : <div className="record-lab-empty">本次病历暂未关联加工单</div>}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <aside className="record-side">
+            <div className="record-side-tabs">
+              <button type="button" className={sideTab === 'template' ? 'active' : ''} onClick={() => setSideTab('template')}>病历模板</button>
+              <button type="button" className={sideTab === 'history' ? 'active' : ''} onClick={() => setSideTab('history')}>历史病历</button>
+              <button type="button" className={`record-ai-tab${sideTab === 'ai' ? ' active' : ''}`} onClick={() => setSideTab('ai')}>AI病历<Sparkles size={11} /></button>
+            </div>
+
+            {sideTab !== 'ai' && <div className="record-side-search">
+              <Search size={13} />
+              <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="请输入关键词" aria-label="搜索病历模板或历史病历" />
+            </div>}
+
+            <div className="record-side-scroll">
+              {sideTab === 'template' && (templateGroups.length ? templateGroups.map((group) => {
+                const openGroup = expandedCategories.includes(group.category) || !!keyword.trim();
+                return <div className="record-template-group" key={group.category}>
+                  <button type="button" className={`record-group-head${openGroup ? ' open' : ''}`} onClick={() => setExpandedCategories((before) => before.includes(group.category) ? before.filter((item) => item !== group.category) : [...before, group.category])}>
+                    {openGroup ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>{group.category}</span><em>{group.items.length}</em>
+                  </button>
+                  {openGroup && group.items.map((template) => {
+                    const expanded = openTemplateId === template.id;
+                    return <div className={`record-template-item${expanded ? ' expanded' : ''}`} key={template.id}>
+                      <div className="record-template-title">
+                        <button type="button" className="record-template-name" onClick={() => setOpenTemplateId(expanded ? '' : template.id)}>
+                          {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                          <span>{template.name}</span>
+                        </button>
+                        <button type="button" className="record-cite-all" onClick={() => applyAll(template)}><Quote size={11} />全部引用</button>
+                      </div>
+                      {expanded && RECORD_FIELD_KEYS.filter((key) => template[key]?.trim()).map((key) => (
+                        <div className="record-template-line" key={key}>
+                          <span className="record-template-field">{RECORD_FIELD_LABELS[key]}：</span>
+                          <p>{template[key]}</p>
+                          <button type="button" className="record-cite" title="引用到当前病历" onClick={() => {
+                            if (mergeText(key, template[key])) toast(`已引用到「${RECORD_FIELD_LABELS[key]}」`);
+                          }}><Quote size={11} />引用</button>
+                        </div>
+                      ))}
+                    </div>;
+                  })}
+                </div>;
+              }) : <div className="record-side-empty">暂无启用的病历模板，可在设置 → 病历设置中维护。</div>)}
+
+              {sideTab === 'history' && (historyRecords.length ? historyRecords.map((item) => {
+                const expanded = openHistoryId === item.id;
+                return <div className={`record-template-item${expanded ? ' expanded' : ''}`} key={item.id}>
+                  <div className="record-template-title">
+                    <button type="button" className="record-template-name" onClick={() => setOpenHistoryId(expanded ? '' : item.id)}>
+                      {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      <span>{formatDate(item.scheduledAt, true)}</span>
+                    </button>
+                    <span className="record-history-doctor">{users.find((user) => user.id === item.dentistId)?.name ?? '—'}</span>
+                  </div>
+                  {expanded && RECORD_FIELD_KEYS.filter((key) => item[key]?.trim()).map((key) => (
+                    <div className="record-template-line" key={key}>
+                      <span className="record-template-field">{RECORD_FIELD_LABELS[key]}：</span>
+                      <p>{item[key]}</p>
+                      <button type="button" className="record-cite" onClick={() => {
+                        if (mergeText(key, item[key])) toast(`已引用到「${RECORD_FIELD_LABELS[key]}」`);
+                      }}><Quote size={11} />引用</button>
+                    </div>
+                  ))}
+                </div>;
+              }) : <div className="record-side-empty">该患者还没有历史病历内容。</div>)}
+
+              {sideTab === 'ai' && <div className="record-ai-panel">
+                <Sparkles size={20} />
+                <strong>AI 病历尚未接入</strong>
+                <p>本机版本不调用云端大模型，不会生成模拟病历。可先使用左侧病历模板、常用词条和历史病历引用完成书写。</p>
+              </div>}
+            </div>
+          </aside>
+        </div>
+
+        <footer className="record-foot">
+          <span className="record-foot-hint">{encounter ? `关联就诊 ${formatDate(encounter.scheduledAt, true)}` : '当前患者还没有本次就诊记录'}</span>
+          <div className="record-foot-actions">
+            <button type="button" className="record-btn" onClick={onClose}>取消</button>
+            <button type="button" className="record-btn" disabled={!hasContent || !isAdmin || saving} title={isAdmin ? '把当前内容另存为病历模板' : '仅门诊管理员可维护模板'} onClick={() => { setTemplateModal(true); setTemplateName(''); setTemplateCategory(visitType === 'NEW' ? '初诊' : '复诊'); }}>另存为模板</button>
+            <button type="button" className="record-btn" disabled={saving || !encounter} onClick={() => void persist(true)}>保存并打印</button>
+            <button type="button" className="record-btn record-btn-primary" disabled={saving || !encounter} onClick={() => void persist(false)}>保存</button>
+          </div>
+        </footer>
+      </div>
+
+      {toothPicker && <ToothPopover
+        x={toothPicker.x}
+        y={toothPicker.y}
+        value={toothMap[toothPicker.field] ?? []}
+        marks={toothMarks}
+        onToggleMark={(code, letter) => setToothMarks((before) => {
+          const current = before[code] ?? [];
+          const next = current.includes(letter) ? current.filter((item) => item !== letter) : [...current, letter];
+          return { ...before, [code]: next };
+        })}
+        onChange={(teeth) => markTeeth(toothPicker.field, teeth)}
+        onSync={syncTeethAcrossFields}
+        onClose={() => setToothPicker(null)}
+      />}
+
+      <LabOrderFormModal
+        open={labFormOpen}
+        order={labEditing}
+        presetPatientId={patient?.id}
+        presetEncounterId={encounter?.id}
+        presetDentistId={dentistId || encounter?.dentistId}
+        backdropClassName="record-lab-backdrop"
+        onClose={() => {
+          setLabFormOpen(false);
+          setLabEditing(null);
+          if (labReturnAction === 'close-record') onClose();
+          setLabReturnAction('none');
+        }}
+        onSaved={() => {
+          setLabFormOpen(false);
+          setLabEditing(null);
+          setAddLabAfterSave(false);
+          if (labReturnAction === 'close-record') onClose();
+          setLabReturnAction('none');
+        }}
+      />
+
+      {templateModal && <div className="record-mini-backdrop" role="dialog" aria-modal="true" aria-label="另存为模板">
+        <div className="record-mini">
+          <header><strong>另存为病历模板</strong><button type="button" aria-label="关闭" onClick={() => setTemplateModal(false)}><X size={16} /></button></header>
+          <label>模板名称<input value={templateName} maxLength={60} onChange={(event) => setTemplateName(event.target.value)} placeholder="如：复诊常规检查与告知" /></label>
+          <label>模板分类<select value={templateCategory || templateTypeNames[0] || ''} onChange={(event) => setTemplateCategory(event.target.value)}>
+            {templateTypeNames.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select></label>
+          <footer>
+            <button type="button" className="record-btn" onClick={() => setTemplateModal(false)}>取消</button>
+            <button type="button" className="record-btn record-btn-primary" disabled={saving || !templateName.trim()} onClick={() => void saveAsTemplate()}>保存模板</button>
+          </footer>
+        </div>
+      </div>}
+    </div>
+  );
+}
+
+function ToothPopover({ x, y, value, marks, onChange, onToggleMark, onSync, onClose }: {
+  x: number; y: number; value: string[]; marks: Record<string, string[]>;
+  onChange: (teeth: string[]) => void; onToggleMark: (code: string, letter: string) => void;
+  onSync: () => void; onClose: () => void;
+}) {
+  const [activeRange, setActiveRange] = useState('');
+  const [lastTooth, setLastTooth] = useState('');
+  /** 只有当前牙位仍处于选中状态时，牙面标记才按该牙位显示；换牙或取消选中后自动置灰。 */
+  const activeTooth = value.includes(lastTooth) ? lastTooth : value.length === 1 ? value[0] : '';
+  const activeMarks = activeTooth ? marks[activeTooth] ?? [] : [];
+  const toggle = (code: string) => {
+    setActiveRange('');
+    setLastTooth(value.includes(code) ? '' : code);
+    onChange(value.includes(code) ? value.filter((item) => item !== code) : [...value, code]);
+  };
+  const toggleMark = (letter: string) => {
+    if (!activeTooth) return;
+    onToggleMark(activeTooth, letter);
+  };
+  const applyRange = (range: typeof TOOTH_RANGES[number]) => {
+    const codes = toothRangeCodes(range);
+    const same = codes.length === value.length && codes.every((code) => value.includes(code));
+    setActiveRange(same ? '' : range.label);
+    setLastTooth('');
+    onChange(same ? [] : codes);
+  };
+  return <div className="tq-pop" style={{ left: x, top: y }}>
+    <div className="tq-pop-head">
+      <span>选择牙位</span>
+      <small>十字左半为患者右侧、右半为患者左侧；先点牙位再点 B/L/O/M/D 标记牙面</small>
+      <button type="button" onClick={onClose} aria-label="关闭牙位盘"><X size={13} /></button>
+    </div>
+    <div className="tq-pop-tabs">
+      {TOOTH_RANGES.map((range) => <button
+        key={range.label}
+        type="button"
+        className={activeRange === range.label ? 'active' : ''}
+        onClick={() => applyRange(range)}
+      >{range.label}</button>)}
+    </div>
+    <ToothQuadrantChart value={value} marks={marks} onToggle={toggle} />
+    <div className="tq-pop-foot">
+      <div className="tq-pop-region">
+        <span>区域：</span>
+        {[['B', '颊面'], ['L', '舌面'], ['O', '咬合面'], ['M', '近中'], ['D', '远中']].map(([letter, name]) => (
+          <button
+            key={letter}
+            type="button"
+            className={activeMarks.includes(letter) ? 'active' : ''}
+            title={activeTooth ? `为牙位 ${activeTooth} 标记${name}` : '先点选一个牙位，再点牙面标记'}
+            onClick={() => toggleMark(letter)}
+          >{letter}</button>
+        ))}
+      </div>
+      <span className="tq-pop-hint">已选 {value.length} 颗</span>
+      <button type="button" onClick={() => { onChange([]); setActiveRange(''); setLastTooth(''); }}>清除</button>
+      <button
+        type="button"
+        className="record-btn-primary"
+        title="把已选牙位同步写入口腔检查、辅助检查、诊断、治疗方案与处置"
+        onClick={onSync}
+      >同步牙位</button>
+    </div>
+  </div>;
+}
+
+export function printRecord(
+  patient: Patient | undefined,
+  encounter: Encounter,
+  values: Record<RecordTextField, string>,
+  doctorName: string,
+) {
+  const rows = RECORD_FIELD_KEYS
+    .filter((key) => values[key].trim())
+    .map((key) => `<tr><th>${escapeHtml(RECORD_FIELD_LABELS[key])}</th><td>${escapeHtml(values[key]).replace(/\n/g, '<br/>')}</td></tr>`)
+    .join('');
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><title>${escapeHtml(patient?.name)} 病历</title>
+  <style>
+    body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#22313a;padding:28px 34px;}
+    h1{font-size:20px;margin:0 0 6px;}
+    .meta{font-size:12px;color:#5c6b7a;margin-bottom:18px;line-height:1.9;}
+    table{width:100%;border-collapse:collapse;font-size:13px;}
+    th{width:110px;text-align:left;vertical-align:top;padding:9px 12px;border:1px solid #dfe6e9;background:#f7f9fa;font-weight:600;}
+    td{padding:9px 12px;border:1px solid #dfe6e9;line-height:1.8;}
+    .sign{display:flex;justify-content:space-between;margin-top:30px;font-size:12px;color:#4a5d67;}
+  </style></head><body>
+  <h1>${escapeHtml(patient?.name)} · 电子病历</h1>
+  <div class="meta">病历号：${escapeHtml(patient?.chartNo)}　|　就诊时间：${escapeHtml(formatDate(encounter.scheduledAt, true))}　|　医生：${escapeHtml(doctorName)}</div>
+  <table>${rows || '<tr><td>本次病历暂无内容</td></tr>'}</table>
+  <div class="sign"><span>医生签名：______________</span><span>打印时间：${escapeHtml(formatDate(new Date().toISOString(), true))}</span></div>
+  </body></html>`;
+  const frame = document.createElement('iframe');
+  frame.style.position = 'fixed';
+  frame.style.right = '0';
+  frame.style.bottom = '0';
+  frame.style.width = '0';
+  frame.style.height = '0';
+  frame.style.border = '0';
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument;
+  if (!doc) { frame.remove(); return; }
+  doc.open();
+  doc.write(html);
+  doc.close();
+  frame.contentWindow?.focus();
+  frame.contentWindow?.print();
+  window.setTimeout(() => frame.remove(), 1500);
+}

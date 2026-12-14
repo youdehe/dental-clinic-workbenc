@@ -1,0 +1,111 @@
+import React from 'react';
+
+export interface TrendSeries {
+  name: string;
+  color: string;
+  values: number[];
+}
+
+/** 轻量折线 / 面积图：纯 SVG，避免引入图表库；用于收支趋势与就诊趋势。 */
+export function TrendChart({ series, labels, height = 200, yFormatter = (value: number) => String(Math.round(value)) }: {
+  series: TrendSeries[];
+  labels: string[];
+  height?: number;
+  yFormatter?: (value: number) => string;
+}) {
+  const width = 720;
+  const pad = { top: 14, right: 14, bottom: 24, left: 52 };
+  const innerWidth = width - pad.left - pad.right;
+  const innerHeight = height - pad.top - pad.bottom;
+  const maxValue = Math.max(1, ...series.flatMap((item) => item.values));
+  const x = (index: number) => pad.left + (labels.length > 1 ? (index / (labels.length - 1)) * innerWidth : innerWidth / 2);
+  const y = (value: number) => pad.top + innerHeight - (value / maxValue) * innerHeight;
+  const ticks = Array.from({ length: 4 }, (_, index) => (maxValue * index) / 3);
+  const labelStep = Math.max(1, Math.ceil(labels.length / 6));
+  const areaPath = (values: number[]) => {
+    if (!values.length) return '';
+    const points = values.map((value, index) => `${x(index)},${y(value)}`).join(' L ');
+    return `M ${x(0)},${pad.top + innerHeight} L ${points} L ${x(values.length - 1)},${pad.top + innerHeight} Z`;
+  };
+  return <div className="chart-trend-wrap">
+    <svg className="chart-trend" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={series.map((item) => item.name).join('、')}>
+      {ticks.map((tick) => <g key={tick}>
+        <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} className="chart-grid-line" />
+        <text x={pad.left - 8} y={y(tick) + 3} textAnchor="end" className="chart-axis-label">{yFormatter(tick)}</text>
+      </g>)}
+      {labels.map((label, index) => (index % labelStep === 0 || index === labels.length - 1)
+        ? <text key={label + index} x={x(index)} y={height - 8} textAnchor="middle" className="chart-axis-label">{label}</text>
+        : null)}
+      {series.map((item) => <g key={item.name}>
+        <path d={areaPath(item.values)} fill={item.color} opacity={0.1} />
+        <polyline points={item.values.map((value, index) => `${x(index)},${y(value)}`).join(' ')} fill="none" stroke={item.color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        {item.values.length > 0 && <circle cx={x(item.values.length - 1)} cy={y(item.values[item.values.length - 1])} r={3} fill={item.color} />}
+      </g>)}
+    </svg>
+    <ul className="chart-legend">
+      {series.map((item) => <li key={item.name} className="chart-legend-item">
+        <i className="chart-legend-dot" style={{ background: item.color }} />{item.name}
+        <strong>{yFormatter(item.values.reduce((sum, value) => sum + value, 0))}</strong>（区间合计）
+      </li>)}
+    </ul>
+  </div>;
+}
+
+export interface DonutDatum { label: string; value: number; color: string; }
+
+/** 环形图；value 为金额（分）或数量，由外部 formatter 决定展示。 */
+export function DonutChart({ data, centerValue, centerLabel, valueFormatter }: {
+  data: DonutDatum[];
+  centerValue: string;
+  centerLabel: string;
+  valueFormatter?: (value: number) => string;
+}) {
+  const total = data.reduce((sum, item) => sum + item.value, 0);
+  const radius = 60;
+  const strokeWidth = 22;
+  const circumference = 2 * Math.PI * radius;
+  let offset = 0;
+  return <div className="chart-donut-wrap">
+    <svg className="chart-donut" viewBox="0 0 160 160" role="img" aria-label={centerLabel}>
+      <circle cx={80} cy={80} r={radius} fill="none" stroke="#eef3f6" strokeWidth={strokeWidth} />
+      {total > 0 && data.filter((item) => item.value > 0).map((item) => {
+        const length = (item.value / total) * circumference;
+        const element = <circle
+          key={item.label} cx={80} cy={80} r={radius} fill="none" stroke={item.color} strokeWidth={strokeWidth}
+          strokeDasharray={`${length} ${circumference - length}`} strokeDashoffset={-offset}
+          transform="rotate(-90 80 80)"
+        ><title>{`${item.label}：${valueFormatter ? valueFormatter(item.value) : item.value}`}</title></circle>;
+        offset += length;
+        return element;
+      })}
+      <text x={80} y={76} textAnchor="middle" className="chart-donut-value">{centerValue}</text>
+      <text x={80} y={94} textAnchor="middle" className="chart-donut-label">{centerLabel}</text>
+    </svg>
+    {total > 0 && <ul className="chart-legend column">
+      {data.filter((item) => item.value > 0).map((item) => <li key={item.label} className="chart-legend-item">
+        <i className="chart-legend-dot" style={{ background: item.color }} />
+        <span className="chart-legend-label">{item.label}</span>
+        <span className="chart-legend-value">{valueFormatter ? valueFormatter(item.value) : item.value} · {Math.round((item.value / total) * 1000) / 10}%</span>
+      </li>)}
+    </ul>}
+  </div>;
+}
+
+export interface BarDatum { label: string; value: number; color?: string; hint?: string; }
+
+/** 横向条形排行：支出构成、就诊状态、库存预警等。 */
+export function BarList({ data, valueFormatter = (value: number) => String(value), emptyText = '当前区间暂无数据' }: {
+  data: BarDatum[];
+  valueFormatter?: (value: number) => string;
+  emptyText?: string;
+}) {
+  if (!data.length) return <p className="chart-empty">{emptyText}</p>;
+  const max = Math.max(1, ...data.map((item) => item.value));
+  return <div className="chart-bar-list">
+    {data.map((item) => <div className="chart-bar-row" key={item.label}>
+      <div className="chart-bar-meta"><span className="chart-bar-label">{item.label}</span><span className="chart-bar-value">{valueFormatter(item.value)}</span></div>
+      <div className="chart-bar-track"><i style={{ width: `${(item.value / max) * 100}%`, background: item.color ?? '#12b3b3' }} /></div>
+      {item.hint && <span className="chart-bar-hint">{item.hint}</span>}
+    </div>)}
+  </div>;
+}
