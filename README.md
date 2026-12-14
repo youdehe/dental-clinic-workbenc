@@ -68,6 +68,31 @@ build/          打包资源（图标）
 - [口腔SaaS工作台产品需求文档.md](口腔SaaS工作台产品需求文档.md)
 - [口腔SaaS工作台建设方案.md](口腔SaaS工作台建设方案.md)
 
+## 第三方开源组件
+
+本项目**没有复制或改造任何其它开源项目的源码**，业务代码为原创，仅通过 npm 依赖的方式使用下列开源库；全部依赖均为 MIT / ISC / Apache-2.0 / BSD 等宽松许可证，**不含 GPL / AGPL 等强传染性许可**。
+
+运行时依赖（会随应用一起打包）：
+
+| 组件 | 版本 | 许可证 | 用途 |
+| --- | --- | --- | --- |
+| react / react-dom | 18.3.1 | MIT | 界面框架 |
+| react-router-dom | 6.30.x | MIT | 前端路由 |
+| dexie / dexie-react-hooks | 4.4.x / 1.1.7 | Apache-2.0 | 本地 IndexedDB 数据库 |
+| @cornerstonejs/core · dicom-image-loader · metadata | 5.29.5 | MIT | DICOM 影像解析与阅片 |
+| three | 0.171.0 | MIT | STL / PLY / OBJ / glTF 三维预览 |
+| xlsx（SheetJS CE） | 0.18.5 | Apache-2.0 | Excel 导入导出、旧系统数据导入 |
+| dayjs | 1.11.x | MIT | 日期处理 |
+| fflate | 0.8.x | MIT | ZIP 压缩包解析 |
+| lucide-react | 0.468.0 | ISC | 图标 |
+| react-grid-layout | 1.5.x | MIT | 运营面板画布排版 |
+
+构建与开发依赖（不进入运行时代码）：Vite（MIT）、TypeScript（Apache-2.0）、Vitest（MIT）、Electron 与 electron-builder（MIT）、fake-indexeddb（Apache-2.0）、@vitejs/plugin-react（MIT）及 `@types/*`（MIT）。
+
+- Apache-2.0 组件（Dexie、SheetJS xlsx、TypeScript、fake-indexeddb）需保留其版权与 NOTICE 声明，完整清单与声明原文见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- 分发 Windows 安装包时，Electron 自带的 Chromium、Node.js 及其第三方许可证文件（`LICENSE`、`LICENSES.chromium.html`）随包内 resources 一并分发，请勿删除。
+- 各依赖的许可证全文位于 `node_modules/<包名>/LICENSE`。
+
 ## 安全与合规提示
 
 本项目用于门诊内部业务管理，涉及患者个人信息与诊疗记录，请自行落实：
