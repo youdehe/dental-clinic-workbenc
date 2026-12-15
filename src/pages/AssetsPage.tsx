@@ -21,6 +21,7 @@ import {
   countImagingCategories, DEFAULT_IMAGING_FILTERS, filterImagingAssets,
   type ImagingSortKey,
 } from '@/services/imagingGalleryService';
+import { getAiPreferences } from '@/services/aiAssistantService';
 
 const PAGE_SIZE = 60;
 
@@ -29,6 +30,7 @@ export function AssetsPage() {
   const navigate = useNavigate();
   const { currentUser } = useSession();
   const { toast } = useToast();
+  const aiDefaultsAppliedRef = React.useRef(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadPreset, setUploadPreset] = useState<{ patientId?: string; encounterId?: string }>({});
   const [category, setCategory] = useState(params.get('category') ?? 'ALL');
@@ -38,6 +40,7 @@ export function AssetsPage() {
   const [dateTo, setDateTo] = useState('');
   const [sort, setSort] = useState<ImagingSortKey>(DEFAULT_IMAGING_FILTERS.sort);
   const [previewId, setPreviewId] = useState<string>();
+  const [importedPreview, setImportedPreview] = useState<ClinicalAsset>();
   const [matchAsset, setMatchAsset] = useState<ClinicalAsset>();
   const [matchPatientId, setMatchPatientId] = useState<string>();
   const [deleteTargets, setDeleteTargets] = useState<ClinicalAsset[]>([]);
@@ -55,9 +58,10 @@ export function AssetsPage() {
   const patientMap = useMemo(() => new Map(patients.map((p) => [p.id, p])), [patients]);
 
   useEffect(() => {
-    if (params.get('patientId') === 'UNMATCHED' && params.get('upload') !== '1') {
-      setPatientFilter('UNMATCHED');
-    }
+    const categoryParam = params.get('category');
+    if (categoryParam) setCategory(categoryParam);
+    const patientParam = params.get('patientId');
+    if (patientParam && params.get('upload') !== '1') setPatientFilter(patientParam);
     if (params.get('upload') === '1') {
       setUploadPreset({ patientId: params.get('patientId') ?? undefined, encounterId: params.get('encounterId') ?? undefined });
       setUploadOpen(true);
@@ -67,11 +71,21 @@ export function AssetsPage() {
     }
   }, [params, setParams]);
 
+  // 首次直接进入时应用个人默认分类；带 URL 条件的 AI 导航和业务下钻优先。
+  useEffect(() => {
+    if (!currentUser || aiDefaultsAppliedRef.current || params.toString()) return;
+    aiDefaultsAppliedRef.current = true;
+    void getAiPreferences(currentUser.id).then((preferences) => {
+      const defaultCategory = preferences.defaultFilters.assets.category;
+      if (defaultCategory && defaultCategory !== 'ALL') setCategory(defaultCategory);
+    });
+  }, [currentUser?.id, params]);
+
   const filtered = useMemo(() => filterImagingAssets(assets, {
     ...DEFAULT_IMAGING_FILTERS, category, patientId: patientFilter, keyword, dateFrom, dateTo, sort,
   }, patientMap), [assets, category, patientFilter, keyword, dateFrom, dateTo, sort, patientMap]);
   const categoryCounts = useMemo(() => countImagingCategories(assets), [assets]);
-  const previewAsset = previewId ? assets.find((asset) => asset.id === previewId) : undefined;
+  const previewAsset = previewId ? assets.find((asset) => asset.id === previewId) ?? (importedPreview?.id === previewId ? importedPreview : undefined) : undefined;
   const unmatchedCount = assets.filter((asset) => asset.status === 'NEEDS_MATCH' || !asset.patientId).length;
   const totalBytes = assets.reduce((sum, asset) => sum + (asset.size || 0), 0);
   const hasFilters = category !== 'ALL' || patientFilter !== 'ALL' || !!keyword.trim() || !!dateFrom || !!dateTo;
@@ -82,8 +96,10 @@ export function AssetsPage() {
 
   useEffect(() => {
     if (!previewId) return;
+    if (assets.some((asset) => asset.id === previewId)) setImportedPreview(undefined);
+    if (importedPreview?.id === previewId && !assets.some((asset) => asset.id === previewId)) return;
     if (!filtered.some((asset) => asset.id === previewId)) setPreviewId(undefined);
-  }, [filtered, previewId]);
+  }, [assets, filtered, importedPreview, previewId]);
 
   useEffect(() => {
     if (!batchIds.size) return;
@@ -188,7 +204,7 @@ export function AssetsPage() {
       <div className="imaging-toolbar-row">
         <div className="imaging-actions">
           <Button size="sm" variant="primary" icon={<UploadCloud size={14} />} onClick={openUpload}>影像上传</Button>
-          <button type="button" className="imaging-capture-btn" title="本机未接入影像设备直采，请使用影像上传" disabled>影像采集</button>
+          <button type="button" className="imaging-capture-btn" title="查看影像设备接入方式，或导入设备导出的文件" onClick={() => navigate('/management/integrations')}>影像采集 / 设备接入</button>
           <div className="imaging-batch-wrap">
             <button type="button" className="imaging-batch-btn" onClick={() => setBatchMenuOpen((open) => !open)} aria-expanded={batchMenuOpen}>
               批量操作 <ChevronDown size={13} />
@@ -294,13 +310,22 @@ export function AssetsPage() {
       onClose={() => setUploadOpen(false)}
       presetPatientId={uploadPreset.patientId}
       presetEncounterId={uploadPreset.encounterId}
+      onImported={(asset) => {
+        setCategory('ALL');
+        setPatientFilter('ALL');
+        setKeyword('');
+        setDateFrom('');
+        setDateTo('');
+        setImportedPreview(asset);
+        setPreviewId(asset.id);
+      }}
     />
 
     <AssetPreviewModal
+      onClose={() => { setPreviewId(undefined); setImportedPreview(undefined); }}
       asset={previewAsset}
       assets={filtered}
       patient={previewAsset?.patientId ? patientMap.get(previewAsset.patientId) : undefined}
-      onClose={() => setPreviewId(undefined)}
       onNavigate={(target) => setPreviewId(target.id)}
       onDownload={download}
       onRemove={(asset) => openRemove([asset])}

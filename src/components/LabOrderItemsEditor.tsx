@@ -1,6 +1,9 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { Check, ClipboardList, ImagePlus, Plus, X } from 'lucide-react';
+import { db } from '@/data/db';
 import type { LabOrderItem } from '@/domain/types';
+import { createProjectMatcher, matchLabProject } from '@/domain/labProject';
 import { CATEGORIES, isFdiToothCode } from '@/domain/labOrder';
 import {
   LAB_COLOR_SUGGESTIONS, LAB_ITEM_IMAGE_LIMIT, LAB_ITEM_IMAGE_MAX_BYTES, LAB_ITEM_IMAGE_TYPES,
@@ -101,6 +104,8 @@ export const LabOrderItemsEditor = forwardRef<LabOrderItemsEditorHandle, {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
   const [imageProcessing, setImageProcessing] = useState(false);
+  const projects = useLiveQuery(() => db.labProjects.filter((project) => project.active).toArray(), [], []) ?? [];
+  const projectMatcher = useMemo(() => createProjectMatcher(projects), [projects]);
   const itemNameRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const imageProcessingRef = useRef(false);
@@ -115,6 +120,31 @@ export const LabOrderItemsEditor = forwardRef<LabOrderItemsEditorHandle, {
 
   const patch = (values: Partial<LabOrderItemInput>) => {
     setDraft((current) => ({ ...current, ...values }));
+    if (error) setError('');
+  };
+
+  const selectProject = (projectId: string) => {
+    const project = projects.find((item) => item.id === projectId);
+    if (!project) { patch({ projectId: undefined }); return; }
+    setDraft((current) => ({
+      ...current,
+      projectId: project.id,
+      itemName: project.name,
+      category: project.category,
+      material: current.material || project.defaultMaterial,
+    }));
+    if (error) setError('');
+  };
+
+  const matchProjectName = (value: string) => {
+    const matched = matchLabProject(projectMatcher, value);
+    setDraft((current) => ({
+      ...current,
+      itemName: value,
+      projectId: matched?.id,
+      category: matched?.category ?? current.category,
+      material: current.material || matched?.defaultMaterial,
+    }));
     if (error) setError('');
   };
 
@@ -262,10 +292,25 @@ export const LabOrderItemsEditor = forwardRef<LabOrderItemsEditorHandle, {
           <input
             ref={itemNameRef}
             className="input"
+            list="lab-order-project-options"
             value={draft.itemName}
-            onChange={(event) => patch({ itemName: event.target.value })}
-            placeholder="如：11、12 氧化锆全冠；26 活动义齿"
+            onChange={(event) => matchProjectName(event.target.value)}
+            onBlur={() => {
+              const matched = matchLabProject(projectMatcher, draft.itemName, draft.projectId);
+              if (matched && matched.id !== draft.projectId) patch({ projectId: matched.id, category: matched.category });
+            }}
+            placeholder="选择或输入项目，如：爱尔创全瓷冠、钢托支架；可另填牙位"
           />
+          <datalist id="lab-order-project-options">
+            {projects.map((project) => <option key={project.id} value={project.name}>{project.category}{project.defaultMaterial ? ` · ${project.defaultMaterial}` : ''}</option>)}
+          </datalist>
+          {draft.projectId && <span className="field-hint">已关联项目库；牙位请在下方单独填写，不影响成本按项目归组。</span>}
+        </Field>
+        <Field label="关联项目库">
+          <select className="select" value={draft.projectId ?? ''} onChange={(event) => selectProject(event.target.value)}>
+            <option value="">不指定 / 手动输入</option>
+            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
         </Field>
         <Field label="加工类型">
           <select className="select" value={draft.category} onChange={(event) => patch({ category: event.target.value })}>

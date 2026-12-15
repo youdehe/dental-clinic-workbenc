@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle, ArrowRight, CalendarClock, CalendarDays, CalendarPlus, Check, ClipboardCheck, Clock3, Factory, FileText, Hospital, LayoutGrid,
-  List, Minus, Pencil, Plus, RotateCcw, Search, Truck, UsersRound, XCircle,
+  AlertTriangle, ArrowRight, CalendarClock, CalendarDays, CalendarPlus, Check, ChevronRight, ClipboardCheck, Clock3, Factory, FileText, Hospital, LayoutGrid,
+  List, Minus, Pencil, Plus, RotateCcw, Search, Truck, UsersRound, X, XCircle,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type { Encounter, LabDeliveryType, LabOrder, LabOrderItem, LabOrderStatus } from '@/domain/types';
@@ -13,7 +13,7 @@ import { PatientSelect } from '@/components/PatientSelect';
 import { AppointmentDrawer } from '@/components/AppointmentDrawer';
 import { LabOrderItemCards } from '@/components/LabOrderItemCards';
 import { LabOrderItemsEditor, type LabOrderItemsEditorHandle } from '@/components/LabOrderItemsEditor';
-import { LabProgressRecordModal, type LabProgressRecordTarget } from '@/components/LabTaskAnalytics';
+import { LabDateValue, LabProgressRecordModal, type LabProgressRecordTarget } from '@/components/LabTaskAnalytics';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { useSession } from '@/services/session';
 import { ENCOUNTER_STATUS } from '@/domain/labels';
@@ -23,6 +23,7 @@ import {
   LAB_STATUS_FLOW, LAB_STATUS_LABELS, LAB_STATUS_TONES,
   addLabProgressNote, advanceLabOrder, cancelLabOrder, saveLabOrder,
 } from '@/services/labService';
+import { labProgressNoticeKind } from '@/services/labNotificationService';
 
 const DELIVERY_TYPES = Object.entries(LAB_DELIVERY_LABELS) as Array<[LabDeliveryType, string]>;
 
@@ -76,6 +77,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
 } = {}) {
   const detailMode = detailOrderId !== undefined;
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { currentUser } = useSession();
   const { toast } = useToast();
   const orders = useLiveQuery(() => db.labOrders.reverse().sortBy('createdAt'), [], []) ?? [];
@@ -87,7 +89,14 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
   const [keyword, setKeyword] = useState('');
   const [labFilter, setLabFilter] = useState('ALL');
   const [overdueOnly, setOverdueOnly] = useState(false);
+  const [dueSoonOnly, setDueSoonOnly] = useState(false);
+  const [attentionOnly, setAttentionOnly] = useState(false);
+  const [activeOnly, setActiveOnly] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | LabOrderStatus>('ALL');
+  const [stageStatuses, setStageStatuses] = useState<LabOrderStatus[] | null>(null);
   const [showCancelled, setShowCancelled] = useState(false);
+  const [activeStage, setActiveStage] = useState<string | null>(null);
+  const kanbanScrollRef = useRef<HTMLDivElement>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<LabOrder | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -102,6 +111,31 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
     if (detailMode) setSelectedId(detailOrderId);
   }, [detailMode, detailOrderId]);
 
+  // 铃铛通知通过 ?orderId= 直达；打开后移除参数，避免关闭详情时重复弹出。
+  useEffect(() => {
+    const targetOrderId = searchParams.get('orderId');
+    if (!targetOrderId || !orders.some((order) => order.id === targetOrderId)) return;
+    setSelectedId(targetOrderId);
+    setProgressRecord(null);
+    setCancelOpen(false);
+    setCancelReason('');
+    setProgressNote('');
+    const next = new URLSearchParams(searchParams);
+    next.delete('orderId');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, orders, setSearchParams]);
+
+  // “还有 N 条”进入统一关注列表：逾期、临期和已收到待试戴。
+  useEffect(() => {
+    if (detailMode || searchParams.get('attention') !== '1') return;
+    setKeyword(''); setLabFilter('ALL'); setOverdueOnly(false); setDueSoonOnly(false); setAttentionOnly(true);
+    setActiveOnly(false); setStatusFilter('ALL'); setStageStatuses(null); setActiveStage(null); setShowCancelled(false);
+    setView('list');
+    const next = new URLSearchParams(searchParams);
+    next.delete('attention');
+    setSearchParams(next, { replace: true });
+  }, [detailMode, searchParams, setSearchParams]);
+
   const today = todayLocal();
   const patientMap = useMemo(() => new Map(patients.map((patient) => [patient.id, patient])), [patients]);
   const userMap = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
@@ -110,9 +144,14 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
   const filtered = useMemo(() => {
     const query = keyword.trim().toLowerCase();
     return orders.filter((order) => {
-      if (!showCancelled && order.status === 'CANCELLED') return false;
+      if (!showCancelled && statusFilter !== 'CANCELLED' && order.status === 'CANCELLED') return false;
+      if (statusFilter !== 'ALL' && order.status !== statusFilter) return false;
+      if (stageStatuses && !stageStatuses.includes(order.status)) return false;
+      if (activeOnly && !ACTIVE_STATUSES.includes(order.status)) return false;
       if (labFilter !== 'ALL' && order.labName !== labFilter) return false;
       if (overdueOnly && dueInfo(order, today)?.tone !== 'red') return false;
+      if (dueSoonOnly && dueInfo(order, today)?.tone !== 'orange') return false;
+      if (attentionOnly && !labProgressNoticeKind(order, today)) return false;
       if (query) {
         const patient = order.patientId ? patientMap.get(order.patientId) : undefined;
         const itemHaystack = labOrderItems(order).flatMap((item) => [item.itemName, item.category, item.toothCodes, item.toothRange, item.shade, item.material, item.designRequirement, item.note]);
@@ -122,7 +161,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
       }
       return true;
     });
-  }, [orders, showCancelled, labFilter, overdueOnly, keyword, patientMap, today]);
+  }, [orders, showCancelled, statusFilter, stageStatuses, activeOnly, labFilter, overdueOnly, dueSoonOnly, attentionOnly, keyword, patientMap, today]);
 
   const activeOrders = orders.filter((order) => ACTIVE_STATUSES.includes(order.status));
   const overdueCount = activeOrders.filter((order) => dueInfo(order, today)?.tone === 'red').length;
@@ -277,8 +316,63 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
     }
   };
 
+  const hasActiveFilters = !!keyword.trim() || labFilter !== 'ALL' || overdueOnly || dueSoonOnly || attentionOnly || activeOnly || showCancelled || statusFilter !== 'ALL' || !!stageStatuses;
   const resetFilters = () => {
-    setKeyword(''); setLabFilter('ALL'); setOverdueOnly(false); setShowCancelled(false);
+    setKeyword(''); setLabFilter('ALL'); setOverdueOnly(false); setDueSoonOnly(false); setAttentionOnly(false); setActiveOnly(false); setShowCancelled(false);
+    setStatusFilter('ALL'); setStageStatuses(null); setActiveStage(null);
+  };
+
+  const focusStatusColumn = (status: LabOrderStatus) => {
+    window.setTimeout(() => {
+      const column = kanbanScrollRef.current?.querySelector<HTMLElement>(`.lab-status-${status.toLowerCase()}`);
+      column?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      column?.classList.add('is-highlighted');
+      window.setTimeout(() => column?.classList.remove('is-highlighted'), 1300);
+    }, 100);
+  };
+
+  const applyStageFilter = (stageId: string, statuses: LabOrderStatus[]) => {
+    if (activeStage === stageId) {
+      setActiveStage(null);
+      setStageStatuses(null);
+      return;
+    }
+    setKeyword(''); setLabFilter('ALL'); setOverdueOnly(false); setDueSoonOnly(false); setAttentionOnly(false); setActiveOnly(false);
+    setShowCancelled(false); setStatusFilter('ALL');
+    setActiveStage(stageId);
+    setStageStatuses(statuses);
+    setView('board');
+    const firstStatus = statuses[0];
+    if (firstStatus) focusStatusColumn(firstStatus);
+  };
+
+  const applyMetricFilter = (kind: 'ACTIVE' | 'OVERDUE' | 'DUE_SOON' | 'READY') => {
+    setKeyword('');
+    setLabFilter('ALL');
+    setShowCancelled(false);
+    setActiveStage(null);
+    setStageStatuses(null);
+    setAttentionOnly(false);
+    setActiveOnly(kind === 'ACTIVE');
+    if (kind === 'READY') {
+      setOverdueOnly(false);
+      setDueSoonOnly(false);
+      setStatusFilter('ALL');
+      setView('board');
+      focusStatusColumn('READY_FOR_TRY_IN');
+      return;
+    }
+    setStatusFilter('ALL');
+    setOverdueOnly(kind === 'OVERDUE');
+    if (kind !== 'OVERDUE') setOverdueOnly(false);
+    if (kind === 'DUE_SOON') {
+      // 临期没有独立状态，使用关键词之外的日期快捷筛选。
+      setDueSoonOnly(true);
+    } else {
+      setDueSoonOnly(false);
+    }
+    if (kind === 'ACTIVE') setStatusFilter('ALL');
+    setView(kind === 'ACTIVE' ? 'board' : 'list');
   };
 
   return (
@@ -295,9 +389,18 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
             <option value="ALL">全部加工所</option>
             {labs.map((lab) => <option key={lab} value={lab}>{lab}</option>)}
           </select>
-          <label className="checkbox-line"><input type="checkbox" checked={overdueOnly} onChange={(event) => setOverdueOnly(event.target.checked)} />仅看逾期</label>
-          <label className="checkbox-line"><input type="checkbox" checked={showCancelled} onChange={(event) => setShowCancelled(event.target.checked)} />含已取消</label>
-          <Button variant="ghost" size="sm" onClick={resetFilters}>重置</Button>
+          <select className="select lab-status-filter" value={statusFilter} onChange={(event) => {
+            const next = event.target.value as 'ALL' | LabOrderStatus;
+            setStatusFilter(next); setStageStatuses(null); setActiveStage(null); setActiveOnly(false); setAttentionOnly(false);
+            if (next === 'CANCELLED') setShowCancelled(true);
+          }} aria-label="加工状态筛选">
+            <option value="ALL">全部状态</option>
+            {KANBAN_STATUSES.map((status) => <option key={status} value={status}>{LAB_STATUS_LABELS[status]}</option>)}
+            <option value="CANCELLED">已取消</option>
+          </select>
+          <label className="checkbox-line"><input type="checkbox" checked={overdueOnly} onChange={(event) => { setOverdueOnly(event.target.checked); setAttentionOnly(false); if (event.target.checked) { setDueSoonOnly(false); setActiveOnly(false); } }} />仅看逾期</label>
+          <label className="checkbox-line"><input type="checkbox" checked={showCancelled || statusFilter === 'CANCELLED'} onChange={(event) => { setShowCancelled(event.target.checked); if (!event.target.checked && statusFilter === 'CANCELLED') setStatusFilter('ALL'); }} />含已取消</label>
+          <Button variant="ghost" size="sm" onClick={resetFilters} disabled={!hasActiveFilters}>重置</Button>
           <div className="lab-view-switch">
             <button type="button" className={view === 'board' ? 'active' : ''} onClick={() => setView('board')}><LayoutGrid size={13} />进度看板</button>
             <button type="button" className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}><List size={13} />列表</button>
@@ -311,14 +414,14 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
           {FLOW_STAGES.map((stage, index) => (
             <React.Fragment key={stage.id}>
               {index > 0 && <span className="lab-flow-connector" aria-hidden="true"><ArrowRight size={15} /></span>}
-              <div className={`lab-flow-stage is-${stage.id}`} title={`${stage.label}：${stage.hint}`}>
+              <button type="button" className={`lab-flow-stage is-${stage.id}${activeStage === stage.id ? ' is-active' : ''}`} title={`筛选${stage.label}相关加工单，再次点击取消`} aria-pressed={activeStage === stage.id} onClick={() => applyStageFilter(stage.id, stage.statuses)}>
                 <span className="lab-flow-icon">{stage.icon}</span>
                 <div className="lab-flow-main">
                   <strong>{stage.label}</strong>
                   <span>{stage.hint}</span>
                 </div>
                 <div className="lab-flow-count"><b>{stageCount(stage.statuses)}</b><em>单</em></div>
-              </div>
+              </button>
             </React.Fragment>
           ))}
         </div>
@@ -329,17 +432,30 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
       </Card>
 
       <div className="metric-grid metric-grid-4">
-        <Metric label="加工中" value={activeOrders.length} unit="单" hint="待寄出至待试戴，不含已完成/取消" />
-        <Metric label="已逾期" value={overdueCount} unit="单" tone={overdueCount ? 'red' : 'green'} hint="预计交期早于今天且未完成" />
-        <Metric label="临期 / 今天到期" value={dueSoonCount} unit="单" tone={dueSoonCount ? 'orange' : 'green'} hint="未来 3 天及今天到期" />
-        <Metric label="待试戴" value={readyCount} unit="单" tone={readyCount ? 'purple' : 'gray'} hint="已收到修复体，等待临床试戴" />
+        <Metric label="加工中" value={activeOrders.length} unit="单" hint="点击查看待寄出至待试戴" active={activeOnly} onClick={() => applyMetricFilter('ACTIVE')} />
+        <Metric label="已逾期" value={overdueCount} unit="单" tone={overdueCount ? 'red' : 'green'} hint="点击只看逾期未完成" active={overdueOnly} onClick={() => applyMetricFilter('OVERDUE')} />
+        <Metric label="临期 / 今天到期" value={dueSoonCount} unit="单" tone={dueSoonCount ? 'orange' : 'green'} hint="点击查看未来 3 天及今天到期" active={dueSoonOnly} onClick={() => applyMetricFilter('DUE_SOON')} />
+        <Metric label="待试戴" value={readyCount} unit="单" tone={readyCount ? 'purple' : 'gray'} hint="点击定位到看板待试戴列" onClick={() => applyMetricFilter('READY')} />
       </div>
+
+      {(hasActiveFilters || filtered.length !== orders.filter((order) => order.status !== 'CANCELLED').length) && <div className="lab-filter-summary" role="status">
+        <span>当前显示 <strong>{filtered.length}</strong> / {orders.length} 张加工单</span>
+        {activeStage && <em>{FLOW_STAGES.find((stage) => stage.id === activeStage)?.label}环节</em>}
+        {activeOnly && <em>加工中</em>}
+        {attentionOnly && <em>通知关注：逾期 / 临期 / 待试戴</em>}
+        {overdueOnly && <em>已逾期</em>}
+        {dueSoonOnly && <em>临期 / 今天到期</em>}
+        {statusFilter !== 'ALL' && <em>{statusFilter === 'CANCELLED' ? '已取消' : LAB_STATUS_LABELS[statusFilter]}</em>}
+        {labFilter !== 'ALL' && <em>{labFilter}</em>}
+        {keyword.trim() && <em>搜索：{keyword.trim()}</em>}
+        <button type="button" onClick={resetFilters}>清除筛选<X size={12} /></button>
+      </div>}
 
       {overdueCount > 0 && (
         <Notice tone="orange" icon={<AlertTriangle size={16} />}>
           <strong>{overdueCount} 张加工单已超过预计交付日期。</strong>
           请与加工所确认后更新进度。
-          <button className="notice-link" onClick={() => { setOverdueOnly(true); setView('list'); }}>只看逾期</button>
+          <button className="notice-link" onClick={() => applyMetricFilter('OVERDUE')}>只看逾期</button>
         </Notice>
       )}
 
@@ -353,7 +469,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
           />
         </Card>
       ) : view === 'board' ? (
-        <div className="lab-kanban-scroll">
+        <div className="lab-kanban-scroll" ref={kanbanScrollRef}>
           <div className="lab-kanban" style={{ minWidth: showCancelled ? 1230 : 1010 }}>
             {KANBAN_STATUSES.map((status) => {
               const items = filtered.filter((order) => order.status === status);
@@ -370,7 +486,20 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
                       const patient = order.patientId ? patientMap.get(order.patientId) : undefined;
                       const due = dueInfo(order, today);
                       return (
-                        <article key={order.id} className="lab-order-card" onClick={() => openDetail(order)}>
+                        <article
+                          key={order.id}
+                          className="lab-order-card"
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`查看加工单 ${order.orderNo} 详情`}
+                          onClick={() => openDetail(order)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              openDetail(order);
+                            }
+                          }}
+                        >
                           <div className="lab-order-card-top">
                             <span className="lab-order-no">{order.orderNo}</span>
                             {due && <Badge tone={due.tone}>{due.label}</Badge>}
@@ -382,12 +511,12 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
                             <span>共 {labOrderQuantity(order)} 件</span>
                           </div>
                           {(orderTeethText(order) || orderItemValueText(order, 'shade') || orderItemValueText(order, 'material')) && <div className="lab-order-tags">{orderTeethText(order) && <span>牙位 {orderTeethText(order)}</span>}{orderItemValueText(order, 'shade') && <span>色号 {orderItemValueText(order, 'shade')}</span>}{orderItemValueText(order, 'material') && <span>{orderItemValueText(order, 'material')}</span>}</div>}
-                          <div className="lab-order-due"><CalendarDays size={12} />{order.expectedAt ? `预计 ${dateOnly(order.expectedAt)}` : '未填预计交期'}</div>
+                          <div className={`lab-order-due${order.expectedAt ? '' : ' is-missing'}`}><CalendarDays size={12} /><span>预计</span><LabDateValue value={order.expectedAt} missing="未填交期" /></div>
                           {order.status === 'READY_FOR_TRY_IN' && (() => {
                             const appointment = tryInAppointmentMap.get(order.id);
                             return <button type="button" className={`lab-tryin-appointment${appointment && appointment.status !== 'CANCELLED' ? ' is-booked' : ''}`} onClick={(event) => { event.stopPropagation(); openTryInAppointment(order); }}>
                               <CalendarClock size={13} />
-                              <span>{appointment && appointment.status !== 'CANCELLED' ? `${formatDate(appointment.scheduledAt, true)} · ${ENCOUNTER_STATUS[appointment.status]?.label ?? appointment.status}` : appointment?.status === 'CANCELLED' ? '预约已取消 · 重新预约试戴' : '预约患者到院试戴'}</span>
+                              <span>{appointment && appointment.status !== 'CANCELLED' ? <><LabDateValue value={appointment.scheduledAt} withTime /> · {ENCOUNTER_STATUS[appointment.status]?.label ?? appointment.status}</> : appointment?.status === 'CANCELLED' ? '预约已取消 · 重新预约试戴' : '预约患者到院试戴'}</span>
                             </button>;
                           })()}
                           {flow && <Button
@@ -399,11 +528,12 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
                           >
                             {flow.actionLabel}<ArrowRight size={12} />
                           </Button>}
-                          {status === 'COMPLETED' && <div className="lab-completed-mark"><Check size={13} />已完成{order.completedAt ? ` · ${formatDate(order.completedAt)}` : ''}</div>}
+                          {status === 'COMPLETED' && <div className="lab-completed-mark"><Check size={13} /><span>已完成</span>{order.completedAt && <><span aria-hidden="true">·</span><LabDateValue value={order.completedAt} /></>}</div>}
+                          <button type="button" className="lab-order-detail-link" onClick={(event) => { event.stopPropagation(); openDetail(order); }}>查看详情<ChevronRight size={12} /></button>
                         </article>
                       );
                     })}
-                    {items.length === 0 && <div className="lab-column-empty">暂无加工单</div>}
+                    {items.length === 0 && <div className="lab-column-empty"><span>{activeStage || statusFilter !== 'ALL' || overdueOnly || dueSoonOnly ? '当前筛选下暂无单据' : '暂无加工单'}</span>{!hasActiveFilters && status === 'DRAFT' && <button type="button" onClick={openCreate}><Plus size={12} />新建加工单</button>}</div>}
                   </div>
                 </section>
               );
@@ -437,12 +567,12 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
                   const currentStep = KANBAN_STATUSES.indexOf(order.status);
                   return (
                     <tr key={order.id} className={order.status === 'CANCELLED' ? 'row-inactive' : ''}>
-                      <td><button className="table-primary-link mono" onClick={() => openDetail(order)}>{order.orderNo}</button><div className="cell-secondary">{formatDate(order.createdAt)} 建单</div></td>
+                      <td><button className="table-primary-link mono" onClick={() => openDetail(order)}>{order.orderNo}</button><div className="cell-secondary lab-order-created"><LabDateValue value={order.createdAt} /> 建单</div></td>
                       <td>{patient ? <button className="table-primary-link" onClick={() => navigate(`/patients/${patient.id}`)}>{patient.name}</button> : '未关联'}<div className="cell-secondary">{patient?.chartNo || '待关联患者'}</div></td>
                       <td><strong>{labOrderDisplayName(order)}</strong><div className="cell-secondary">{labOrderItems(order).map((item) => item.category).filter((value, index, all) => all.indexOf(value) === index).join(' / ')}</div></td>
                       <td>{order.labName}<div className="cell-secondary">{order.labContact || '未留联系方式'}</div></td>
                       <td>共 {labOrderQuantity(order)} 件<div className="cell-secondary">{labOrderItems(order).map((item) => [item.itemName, labOrderItemTeeth(item) && `牙位 ${labOrderItemTeeth(item)}`, item.shade && `色号 ${item.shade}`, item.material].filter(Boolean).join(' · ')).join('；') || '未填牙位/材料/色号'}</div></td>
-                      <td className="lab-nowrap">{order.expectedAt ? dateOnly(order.expectedAt) : '未填写'}{due && <div><Badge tone={due.tone}>{due.label}</Badge></div>}</td>
+                      <td className="lab-nowrap"><LabDateValue value={order.expectedAt} missing="未填写" />{due && <div><Badge tone={due.tone}>{due.label}</Badge></div>}</td>
                       <td className="lab-progress-cell">
                         {order.status === 'CANCELLED' ? <Badge tone="gray">已取消</Badge> : <>
                           <Badge tone={LAB_STATUS_TONES[order.status]}>{LAB_STATUS_LABELS[order.status]}</Badge>
@@ -530,7 +660,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
           <div className="lab-detail-status-line">
             <Badge tone={LAB_STATUS_TONES[selectedOrder.status]}>{LAB_STATUS_LABELS[selectedOrder.status]}</Badge>
             {dueInfo(selectedOrder, today) && <Badge tone={dueInfo(selectedOrder, today)!.tone}>{dueInfo(selectedOrder, today)!.label}</Badge>}
-            <span>建单 {formatDate(selectedOrder.createdAt, true)}</span>
+            <span className="lab-detail-created">建单 <LabDateValue value={selectedOrder.createdAt} withTime /></span>
           </div>
 
           {selectedOrder.status !== 'CANCELLED' ? (
@@ -543,27 +673,27 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
                 </div>;
               })}
             </div>
-          ) : <Notice tone="gray">该加工单已取消：{selectedOrder.cancelReason || '未填写原因'}。取消时间 {selectedOrder.cancelledAt ? formatDate(selectedOrder.cancelledAt, true) : '未记录'}。</Notice>}
+          ) : <Notice tone="gray">该加工单已取消：{selectedOrder.cancelReason || '未填写原因'}。取消时间 <LabDateValue value={selectedOrder.cancelledAt} withTime />。</Notice>}
 
           <div className="lab-detail-facts">
             <div><span>患者</span><strong>{selectedOrder.patientId ? patientMap.get(selectedOrder.patientId)?.name || '患者不存在' : '未关联'}</strong></div>
             <div><span>门诊号</span><strong>{selectedOrder.patientId ? patientMap.get(selectedOrder.patientId)?.chartNo || '—' : '—'}</strong></div>
-            <div><span>关联病历 / 就诊</span><strong>{selectedOrder.encounterId ? linkedEncounter ? `${formatDate(linkedEncounter.scheduledAt, true)}${linkedEncounter.recordWrittenAt ? ' · 已书写病历' : ' · 就诊已关联'}` : '本次就诊已关联' : '未关联具体病历'}</strong></div>
+            <div><span>关联病历 / 就诊</span><strong>{selectedOrder.encounterId ? linkedEncounter ? <span className="lab-date-fact"><LabDateValue value={linkedEncounter.scheduledAt} withTime /><span>{linkedEncounter.recordWrittenAt ? ' · 已书写病历' : ' · 就诊已关联'}</span></span> : '本次就诊已关联' : '未关联具体病历'}</strong></div>
             <div><span>负责医生</span><strong>{userMap.get(selectedOrder.dentistId ?? '')?.name || '未指定'}</strong></div>
             <div><span>加工所</span><strong>{selectedOrder.labName}</strong></div>
             <div><span>联系方式</span><strong>{selectedOrder.labContact || '未记录'}</strong></div>
-            <div><span>预计交期</span><strong>{selectedOrder.expectedAt ? dateOnly(selectedOrder.expectedAt) : '未填写'}</strong></div>
+            <div><span>预计交期</span><strong><LabDateValue value={selectedOrder.expectedAt} missing="未填写" /></strong></div>
             <div><span>发货形式</span><strong>{orderDeliveryText(selectedOrder) || '未记录'}</strong></div>
             <div><span>项目数量</span><strong>{labOrderItems(selectedOrder).length} 项 / 共 {labOrderQuantity(selectedOrder)} 件</strong></div>
             <div><span>是否返工</span><strong>{progressEvents.filter((event) => event.action === 'REWORK').length || (selectedOrder.rework ? 1 : 0) ? `${Math.max(progressEvents.filter((event) => event.action === 'REWORK').length, selectedOrder.rework ? 1 : 0)} 次` : '无返工登记'}</strong></div>
-            <div><span>寄出时间</span><strong>{selectedOrder.sentAt ? formatDate(selectedOrder.sentAt, true) : '未记录'}</strong></div>
-            <div><span>加工厂签收</span><strong>{factorySignedAt ? formatDate(factorySignedAt, true) : '未记录'}</strong></div>
-            <div><span>诊所收回时间</span><strong>{selectedOrder.receivedAt ? formatDate(selectedOrder.receivedAt, true) : '未记录'}</strong></div>
-            <div><span>完成时间</span><strong>{selectedOrder.completedAt ? formatDate(selectedOrder.completedAt, true) : '未记录'}</strong></div>
+            <div><span>寄出时间</span><strong><LabDateValue value={selectedOrder.sentAt} withTime /></strong></div>
+            <div><span>加工厂签收</span><strong><LabDateValue value={factorySignedAt} withTime /></strong></div>
+            <div><span>诊所收回时间</span><strong><LabDateValue value={selectedOrder.receivedAt} withTime /></strong></div>
+            <div><span>完成时间</span><strong><LabDateValue value={selectedOrder.completedAt} withTime /></strong></div>
             <div className="lab-tryin-fact"><span>试戴预约</span><strong>{(() => {
               const appointment = tryInAppointmentMap.get(selectedOrder.id);
               if (!appointment) return '尚未预约';
-              return `${formatDate(appointment.scheduledAt, true)} · ${ENCOUNTER_STATUS[appointment.status]?.label ?? appointment.status}`;
+              return <span className="lab-date-fact"><LabDateValue value={appointment.scheduledAt} withTime /><span> · {ENCOUNTER_STATUS[appointment.status]?.label ?? appointment.status}</span></span>;
             })()}</strong></div>
           </div>
           {selectedOrder.status === 'READY_FOR_TRY_IN' && <div className="lab-tryin-banner">
@@ -596,7 +726,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
                 <span className="lab-history-dot" />
                 <div>
                   <div className="lab-history-title">{progressActionLabel(event.action, event.fromStatus, event.toStatus)}</div>
-                  <div className="lab-history-meta">{formatDate(event.occurredAt, true)} · {userMap.get(event.operatorId)?.name || '已停用/未知员工'}</div>
+                  <div className="lab-history-meta"><LabDateValue value={event.occurredAt} withTime /> · {userMap.get(event.operatorId)?.name || '已停用/未知员工'}</div>
                   {event.note && <p>{event.note}</p>}
                 </div>
               </div>

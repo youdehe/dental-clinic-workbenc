@@ -1,5 +1,7 @@
 import { db } from '@/data/db';
 import type { LabFactoryPrice } from '@/domain/types';
+import { createProjectMatcher, matchLabProject } from '@/domain/labProject';
+import { ensureLabProjectsForNames } from './labProjectService';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
 import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
@@ -8,6 +10,8 @@ import { parseAmountToFen } from './financeService';
 export interface LabPriceInput {
   id?: string;
   factoryId: string;
+  /** null 表示用户明确清除关联；undefined 表示沿用原报价（编辑场景）。 */
+  projectId?: string | null;
   itemName: string;
   unitPriceFen: number;
   unit?: string;
@@ -16,6 +20,7 @@ export interface LabPriceInput {
 }
 
 export interface ParsedPriceRow {
+  projectId?: string;
   itemName: string;
   unitPriceFen: number;
   unit: string;
@@ -57,13 +62,18 @@ export async function saveLabFactoryPrice(input: LabPriceInput, actorId: string)
     .filter((price) => price.factoryId === input.factoryId && price.itemName === itemName && price.id !== input.id)
     .first();
   if (duplicated) throw new BusinessError('LAB_PRICE_DUPLICATED', `该加工厂已存在产品「${itemName}」，请直接编辑。`);
+  const before = input.id ? await db.labFactoryPrices.get(input.id) : undefined;
+  if (input.id && !before) throw new BusinessError('LAB_PRICE_NOT_FOUND', '价目不存在，可能已被删除。');
+  const requestedProjectId = input.projectId === undefined ? before?.projectId : input.projectId || undefined;
+  const matchedProject = matchLabProject(createProjectMatcher(await db.labProjects.toArray()), itemName);
+  const projectId = requestedProjectId || matchedProject?.id
+    || (await ensureLabProjectsForNames([itemName], actorId)).get(itemName)?.id;
 
   return db.transaction('rw', [db.labFactoryPrices, db.outbox, db.auditEvents], async () => {
     const timestamp = nowIso();
-    const before = input.id ? await db.labFactoryPrices.get(input.id) : undefined;
-    if (input.id && !before) throw new BusinessError('LAB_PRICE_NOT_FOUND', '价目不存在，可能已被删除。');
     const fields = {
       factoryId: input.factoryId,
+      projectId: projectId || before?.projectId,
       itemName,
       unitPriceFen: input.unitPriceFen,
       unit: input.unit?.trim() || '颗',
@@ -111,29 +121,57 @@ export async function deleteLabFactoryPrice(id: string, actorId: string): Promis
 }
 
 /** 批量导入价目：同名产品更新单价，其余新增。 */
-export async function importLabFactoryPrices(factoryId: string, rows: ParsedPriceRow[], actorId: string): Promise<{ created: number; updated: number }> {
+export async function importLabFactoryPrices(
+  factoryId: string,
+  rows: ParsedPriceRow[],
+  actorId: string,
+  options: { source?: string } = {},
+): Promise<{ created: number; updated: number; projectsCreated: number }> {
   await requireActor(actorId);
   if (!rows.length) throw new BusinessError('LAB_PRICE_IMPORT_EMPTY', '没有可导入的价格行。');
-  return db.transaction('rw', [db.labFactoryPrices, db.outbox, db.auditEvents], async () => {
+  const names = new Set<string>();
+  for (const [index, row] of rows.entries()) {
+    const itemName = row.itemName.trim();
+    if (!itemName) throw new BusinessError('LAB_PRICE_IMPORT_NAME', `第 ${index + 1} 行缺少产品名称，整批未导入。`);
+    if (!Number.isSafeInteger(row.unitPriceFen) || row.unitPriceFen <= 0) {
+      throw new BusinessError('LAB_PRICE_IMPORT_AMOUNT', `第 ${index + 1} 行「${itemName}」单价无效，整批未导入。`);
+    }
+    if (names.has(itemName)) throw new BusinessError('LAB_PRICE_IMPORT_DUPLICATE', `本批存在重复产品「${itemName}」，请合并后重新导入。`);
+    names.add(itemName);
+  }
+  return db.transaction('rw', [db.labFactoryPrices, db.labProjects, db.outbox, db.auditEvents], async () => {
+    const projectsBefore = await db.labProjects.count();
+    const initialMatcher = createProjectMatcher(await db.labProjects.toArray());
+    const unresolvedNames = rows
+      .filter((row) => !row.projectId && !matchLabProject(initialMatcher, row.itemName))
+      .map((row) => row.itemName);
+    const projectMatches = await ensureLabProjectsForNames(unresolvedNames, actorId, { source: 'PRICE_IMPORT', actorVerified: true });
+    const projectsCreated = (await db.labProjects.count()) - projectsBefore;
+    const matcher = createProjectMatcher(await db.labProjects.toArray());
+    const resolvedRows = rows.map((row) => ({
+      ...row,
+      projectId: row.projectId || matchLabProject(matcher, row.itemName)?.id || projectMatches.get(row.itemName.trim())?.id,
+    }));
     const timestamp = nowIso();
     const existing = await db.labFactoryPrices.where('factoryId').equals(factoryId).toArray();
     const map = new Map(existing.map((price) => [price.itemName, price]));
     let created = 0;
     let updated = 0;
-    for (const row of rows) {
+    for (const row of resolvedRows) {
       const before = map.get(row.itemName);
       const saved: LabFactoryPrice = before
-        ? { ...before, unitPriceFen: row.unitPriceFen, unit: row.unit, note: row.note ?? before.note, updatedAt: timestamp, syncVersion: before.syncVersion + 1 }
-        : { ...baseFields(), factoryId, itemName: row.itemName, unitPriceFen: row.unitPriceFen, unit: row.unit, note: row.note, active: true };
+        ? { ...before, projectId: row.projectId ?? before.projectId, unitPriceFen: row.unitPriceFen, unit: row.unit, note: row.note ?? before.note, updatedAt: timestamp, syncVersion: before.syncVersion + 1 }
+        : { ...baseFields(), factoryId, projectId: row.projectId, itemName: row.itemName, unitPriceFen: row.unitPriceFen, unit: row.unit, note: row.note, active: true };
       await db.labFactoryPrices.put(saved);
       await queueUpsert('LabFactoryPrice', saved);
       if (before) updated += 1; else created += 1;
     }
     await recordAudit({
       actorId, action: 'CREATE', entityType: 'LabFactoryPrice', entityId: factoryId,
-      summary: `批量导入加工厂价目：新增 ${created} 条、更新 ${updated} 条`,
+      summary: `批量导入加工厂价目：新增 ${created} 条、更新 ${updated} 条${options.source ? `（${options.source.slice(0, 160)}）` : ''}`,
+      metadata: { source: options.source?.slice(0, 160) },
       before: undefined, after: undefined,
     });
-    return { created, updated };
+    return { created, updated, projectsCreated };
   });
 }

@@ -19,6 +19,7 @@ import {
 } from '@/services/recordSettingsService';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
 import { ConsentTemplatePanel } from '@/components/ConsentTemplatePanel';
+import { RecordTemplateImportModal } from '@/components/RecordTemplateImportModal';
 
 type Tab = 'templates' | 'fields' | 'phrases' | 'consents';
 
@@ -50,14 +51,6 @@ function useAdmin() {
   return { currentUser, isAdmin, toast };
 }
 
-/** 模板行摘要：展示第一个已填写字段的内容预览，避免右侧表格大片留白。 */
-function templateSummary(item: RecordTemplate): string {
-  const key = RECORD_FIELD_KEYS.find((field) => item[field]);
-  if (!key) return '未填写内容';
-  const text = (item[key] ?? '').replace(/\s+/g, ' ').trim();
-  return `${RECORD_FIELD_LABELS[key]}：${text.length > 40 ? `${text.slice(0, 40)}…` : text}`;
-}
-
 function TemplatesTab() {
   const { currentUser, isAdmin, toast } = useAdmin();
   const items = useLiveQuery(() => db.recordTemplates.orderBy('sortOrder').toArray(), [], []) ?? [];
@@ -68,6 +61,7 @@ function TemplatesTab() {
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<RecordTemplate | null>(null);
   const [creating, setCreating] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [typeModalOpen, setTypeModalOpen] = useState(false);
   const [typeEditing, setTypeEditing] = useState<RecordTemplateType | null>(null);
   const [typeName, setTypeName] = useState('');
@@ -147,24 +141,24 @@ function TemplatesTab() {
       </Card>
       <Card className="record-template-panel">
         <div className="record-template-panel-head">
-          <div className="card-title">模板名称</div>
+          <div className="record-template-head-actions">
+            <Button size="sm" variant="secondary" className="rtm-add-btn" icon={<Plus size={13} />} disabled={!isAdmin} onClick={() => setCreating(true)}>新增模板</Button>
+            <Button size="sm" variant="secondary" className="rti-open-btn" disabled={!isAdmin} onClick={() => setImportOpen(true)}>导入并对比</Button>
+          </div>
           <div className="record-template-search">
             <input className="input" value={keywordInput} onChange={(event) => setKeywordInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') setKeyword(keywordInput); }} placeholder="输入搜索的模板名称" aria-label="搜索模板名称" />
             <Button size="sm" variant="primary" onClick={() => setKeyword(keywordInput)}>查询</Button>
-            <Button size="sm" onClick={() => { setKeywordInput(''); setKeyword(''); }}>重置</Button>
-            <span className="record-template-divider" aria-hidden="true" />
-            <Button size="sm" variant="primary" icon={<Plus size={13} />} disabled={!isAdmin} onClick={() => setCreating(true)}>新增模板</Button>
+            <Button size="sm" variant="secondary" onClick={() => { setKeywordInput(''); setKeyword(''); }}>重置</Button>
           </div>
         </div>
         <div className="table-wrap"><table className="data-table record-template-table">
-          <thead><tr><th>模板名称</th><th>内容摘要</th><th>状态</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
+          <thead><tr><th className="rtm-col-drag" aria-label="排序" /><th>模板名称</th><th className="rtm-col-actions" style={{ textAlign: 'right' }}>操作</th></tr></thead>
           <tbody>{rows.map((item) => <tr key={item.id} className={item.active ? '' : 'row-inactive'}>
+            <td className="rtm-col-drag"><GripVertical size={14} className="rtm-drag-icon" aria-hidden="true" /></td>
             <td className="record-template-name">{item.name}</td>
-            <td className="record-template-summary">{templateSummary(item)}</td>
-            <td>{item.active ? <Badge tone="green">启用</Badge> : <Badge tone="gray">停用</Badge>}</td>
             <td><div className="record-template-actions">
-              <Button size="sm" variant="primary" disabled={!isAdmin} onClick={() => setEditing(item)}>编辑</Button>
-              <Button size="sm" variant="link" disabled={!isAdmin} onClick={() => setTemplateDeleteTarget(item)}>删除</Button>
+              <button type="button" className="rtm-action-btn rtm-action-edit" disabled={!isAdmin} onClick={() => setEditing(item)}>编辑</button>
+              <button type="button" className="rtm-action-btn rtm-action-delete" disabled={!isAdmin} onClick={() => setTemplateDeleteTarget(item)}>删除</button>
             </div></td>
           </tr>)}</tbody>
         </table></div>
@@ -174,6 +168,13 @@ function TemplatesTab() {
     </div>
 
     <TemplateModal open={creating || !!editing} template={editing} types={types} onClose={() => { setCreating(false); setEditing(null); }} />
+    <RecordTemplateImportModal
+      open={importOpen}
+      onClose={() => setImportOpen(false)}
+      existing={items}
+      types={types}
+      onImported={() => toast('外部病历模板已按所选方案写入')}
+    />
     <Modal open={typeModalOpen} onClose={() => !typeSaving && setTypeModalOpen(false)} title={typeEditing ? '编辑模板类型' : '新增模板类型'} width={420}
       footer={<><Button onClick={() => setTypeModalOpen(false)} disabled={typeSaving}>取消</Button><Button variant="primary" loading={typeSaving} onClick={() => void submitType()}>保存</Button></>}>
       <Field label="类型名称" required hint="如：口腔修复科、牙周病学；改名会同步更新该类型下的模板">
@@ -234,16 +235,73 @@ function TemplateModal({ open, template, types, onClose }: { open: boolean; temp
     finally { setSaving(false); }
   };
 
-  return <Modal open={open} onClose={onClose} title={template ? '编辑病历模板' : '新建病历模板'} width={760}
-    description="支持占位符：{{患者姓名}}、{{日期}}、{{医生}}。套用时替换为当前患者、今天和接诊医生。"
-    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={saving} onClick={() => void submit()}>保存模板</Button></>}>
-    <div className="form-grid">
-      <Field label="模板名称" required><input className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="如：初诊常规检查与告知" /></Field>
-      <Field label="模板类型"><select className="select" value={category} onChange={(event) => setCategory(event.target.value)}>{(types.length ? types.map((item) => item.name) : RECORD_TEMPLATE_CATEGORIES).map((item) => <option key={item}>{item}</option>)}</select></Field>
-      {RECORD_FIELD_KEYS.map((key) => <Field key={key} label={RECORD_FIELD_LABELS[key]} className="span-2"><textarea className="textarea" rows={key === 'notes' ? 2 : 3} value={values[key]} onChange={(event) => setValues((before) => ({ ...before, [key]: event.target.value }))} placeholder={`填写${RECORD_FIELD_LABELS[key]}模板内容，留空则套用模板时不修改该字段`} /></Field>)}
-      <Field label="状态"><label className="checkbox-line"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />启用此模板，可在就诊录入中选择</label></Field>
+  // 字段顺序按参考图：模板类型 → 模板名称 → 主诉 → 现病史 → 既往史 → 过敏史 → 口腔检查 → 辅助检查 → 诊断 → 治疗方案 → 处置 → 医嘱 → 备注
+  // 每行：左侧右对齐标签 + 冒号，右侧全宽输入区，下方右侧字数统计。
+  const renderRow = (key: RecordTextField, maxLength = 500) => {
+    const value = values[key];
+    return <div className="rtm-row" key={key}>
+      <label className="rtm-label" htmlFor={`rtm-${key}`}>{RECORD_FIELD_LABELS[key]}：</label>
+      <div className="rtm-field">
+        <textarea
+          id={`rtm-${key}`}
+          className="rtm-textarea"
+          rows={1}
+          maxLength={maxLength}
+          value={value}
+          placeholder={`请输入${RECORD_FIELD_LABELS[key]}`}
+          onChange={(event) => setValues((before) => ({ ...before, [key]: event.target.value }))}
+        />
+        <div className="rtm-counter">{value.length} / {maxLength}</div>
+      </div>
+    </div>;
+  };
+
+  return <Modal
+    open={open}
+    onClose={onClose}
+    title={template ? '编辑模板' : '新增模板'}
+    width={820}
+    className="rtm-modal"
+    headerClassName="rtm-header"
+    bodyClassName="rtm-body"
+    footerClassName="rtm-footer"
+    footer={<>
+      <button type="button" className="rtm-btn rtm-btn-cancel" onClick={onClose}>取 消</button>
+      <button type="button" className="rtm-btn rtm-btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? '保存中…' : '确 定'}</button>
+    </>}
+  >
+    <div className="rtm-form">
+      {/* 模板类型 */}
+      <div className="rtm-row">
+        <label className="rtm-label" htmlFor="rtm-category"><i className="rtm-required">*</i>模板类型：</label>
+        <div className="rtm-field">
+          <select id="rtm-category" className="rtm-select" value={category} onChange={(event) => setCategory(event.target.value)}>
+            {(types.length ? types.map((item) => item.name) : RECORD_TEMPLATE_CATEGORIES).map((item) => <option key={item}>{item}</option>)}
+          </select>
+        </div>
+      </div>
+
+      {/* 模板名称 */}
+      <div className="rtm-row">
+        <label className="rtm-label" htmlFor="rtm-name"><i className="rtm-required">*</i>模板名称：</label>
+        <div className="rtm-field">
+          <input id="rtm-name" className="rtm-input" value={name} maxLength={20} onChange={(event) => setName(event.target.value)} placeholder="请输入模板名称" />
+          <div className="rtm-counter">{name.length} / 20</div>
+        </div>
+      </div>
+
+      {/* 11 个病历字段 */}
+      {RECORD_FIELD_KEYS.map((key) => renderRow(key))}
+
+      {/* 启用状态 */}
+      <div className="rtm-row">
+        <label className="rtm-label">状态：</label>
+        <div className="rtm-field">
+          <label className="rtm-checkbox"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />启用此模板，可在就诊录入中选择</label>
+        </div>
+      </div>
     </div>
-    {error && <div style={{ marginTop: 12 }}><Notice tone="red">{error}</Notice></div>}
+    {error && <div className="rtm-error">{error}</div>}
   </Modal>;
 }
 
@@ -287,7 +345,7 @@ function FieldsTab() {
     </aside>
     <section className="record-field-main">
       <div className="record-field-toolbar">
-        <span className="record-field-hint">“{activeLabel}·显示”控制该类型病历表单中出现的字段，“{activeLabel}·必选”仅在完成就诊时校验；配置只影响后续录入。</span>
+        <span className="record-field-hint">“{activeLabel}·显示”控制该类型病历表单中出现的字段，“{activeLabel}·必选”在规范检查时阻断完成；配置只影响后续录入。</span>
         <Button size="sm" variant="primary" loading={saving} disabled={!isAdmin} onClick={() => void save()}>保存</Button>
       </div>
       <div className="record-field-table">

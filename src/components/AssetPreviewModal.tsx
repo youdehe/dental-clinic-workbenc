@@ -29,6 +29,8 @@ export function AssetPreviewModal({
   const next = currentIndex >= 0 && currentIndex < assets.length - 1 ? assets[currentIndex + 1] : undefined;
   const scanKind = asset ? getScanViewerKind(asset) : 'unsupported';
   const isScanViewer = scanKind !== 'unsupported';
+  const [infoOpen, setInfoOpen] = React.useState(false);
+  React.useEffect(() => { setInfoOpen(false); }, [asset?.id]);
 
   useEffect(() => {
     if (!asset || !onNavigate || isScanViewer) return;
@@ -66,13 +68,13 @@ export function AssetPreviewModal({
       <Button variant="primary" onClick={onClose}>关闭</Button>
     </> : undefined}
   >
-    {asset && <div className="imaging-preview-layout">
+    {asset && <div className={`imaging-preview-layout ${infoOpen ? 'is-info-open' : ''} ${scanKind === 'dicom' ? 'has-dicom' : ''} ${scanKind === 'model' ? 'has-model' : ''}`}>
       <div className="imaging-preview-stage">
         {!isScanViewer && previous && <button type="button" className="imaging-preview-nav prev" onClick={() => onNavigate?.(previous)} aria-label="上一项影像" title="上一项（←）"><ChevronLeft size={22} /></button>}
-        <AssetViewer asset={asset} />
+        <AssetViewer asset={asset} infoOpen={infoOpen} onToggleInfo={() => setInfoOpen((value) => !value)} />
         {!isScanViewer && next && <button type="button" className="imaging-preview-nav next" onClick={() => onNavigate?.(next)} aria-label="下一项影像" title="下一项（→）"><ChevronRight size={22} /></button>}
       </div>
-      <aside className="imaging-preview-info">
+      <aside className="imaging-preview-info" aria-hidden={scanKind === 'dicom' && !infoOpen}>
         <section>
           <h3>所属患者</h3>
           {patient ? <div className="imaging-preview-patient">

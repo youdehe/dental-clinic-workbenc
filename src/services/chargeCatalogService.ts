@@ -135,7 +135,14 @@ export async function saveChargePackage(input: ChargePackageInput, actorId: stri
   const name = requiredName(input.name, '组合名称', 60);
   const lines = input.lines.filter((line) => line.itemId && line.quantity > 0);
   if (!lines.length) throw new BusinessError('CHARGE_PACKAGE_EMPTY', '组合收费至少需要包含一个收费项目。');
-  return db.transaction('rw', [db.chargePackages, db.outbox, db.auditEvents], async () => {
+  return db.transaction('rw', [db.chargePackages, db.treatmentItems, db.outbox, db.auditEvents], async () => {
+    for (const line of lines) {
+      const item = await db.treatmentItems.get(line.itemId);
+      if (!item) throw new BusinessError('CHARGE_PACKAGE_ITEM_MISSING', '组合中包含已不存在的收费项目，请移除后保存。');
+      if (item.pricingRole && item.pricingRole !== 'BASE') {
+        throw new BusinessError('CHARGE_PACKAGE_CHILD_ITEM', `计价子项「${item.name}」不能单独加入组合，请将其作为所属主项目的加收选项。`);
+      }
+    }
     const duplicated = await db.chargePackages.filter((item) => item.name === name && item.id !== input.id).first();
     if (duplicated) throw new BusinessError('CHARGE_PACKAGE_DUPLICATED', `已存在组合「${name}」，请直接编辑该组合。`);
     const before = input.id ? await db.chargePackages.get(input.id) : undefined;

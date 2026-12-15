@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  ArrowRight, CheckCircle2, ClipboardCheck, Factory, RotateCcw,
+  ArrowRight, CalendarDays, CheckCircle2, ClipboardCheck, Factory, Filter, RotateCcw,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type { LabOrder } from '@/domain/types';
@@ -17,9 +17,14 @@ import {
   type LabTaskPeriod,
 } from '@/services/labTaskStatsService';
 
-function shortDate(value?: string) {
-  if (!value) return <span className="lab-task-date-missing">未记录</span>;
-  return <time dateTime={value} title={formatDate(value, true)}>{formatDate(value)}</time>;
+/** 与患者、收费等列表一致：日期为主，详情和动态记录可显示到分钟。 */
+export function LabDateValue({ value, withTime = false, missing = '未记录' }: {
+  value?: string;
+  withTime?: boolean;
+  missing?: string;
+}) {
+  if (!value) return <span className="lab-date-text is-missing">{missing}</span>;
+  return <time className="lab-date-text" dateTime={value} title={value.length === 10 ? formatDate(value) : formatDate(value, true)}>{formatDate(value, withTime)}</time>;
 }
 
 function periodLabel(period: LabTaskPeriod, key: string) {
@@ -65,24 +70,35 @@ export function LabTaskAnalytics({ onOpenOrder, standalone = false }: {
 
   return <Card className={`lab-task-card${standalone ? ' is-standalone' : ''}`}>
     <div className="card-header lab-task-header">
-      <div>
-        {!standalone && <div className="card-title">加工任务统计</div>}
-        <span className="card-extra">按实际发出日期归月 / 年；展示各加工厂任务、厂签、收回、完结与返工情况</span>
+      <div className="lab-task-header-copy">
+        {!standalone ? <>
+          <div className="card-title">加工任务统计</div>
+          <span className="card-extra">按实际发出日期归月 / 年；展示厂签、收回、完结与返工情况</span>
+        </> : <>
+          <div className="lab-task-header-title"><Filter size={14} />统计范围</div>
+          <span className="card-extra">仅统计已登记发出日期的加工单</span>
+        </>}
       </div>
       <div className="lab-task-controls">
         <div className="lab-task-period-switch" aria-label="统计周期类型">
-          <button type="button" className={period === 'month' ? 'active' : ''} onClick={() => switchPeriod('month')}>按月</button>
-          <button type="button" className={period === 'year' ? 'active' : ''} onClick={() => switchPeriod('year')}>按年</button>
+          <button type="button" className={period === 'month' ? 'active' : ''} aria-pressed={period === 'month'} onClick={() => switchPeriod('month')}>按月</button>
+          <button type="button" className={period === 'year' ? 'active' : ''} aria-pressed={period === 'year'} onClick={() => switchPeriod('year')}>按年</button>
         </div>
-        <select className="select" value={periodKey} onChange={(event) => setPeriodKey(event.target.value)} aria-label="选择统计月份或年份">
-          {!periodOptions.includes(periodKey) && <option value={periodKey}>{periodLabel(period, periodKey)}</option>}
-          {periodOptions.map((key) => <option key={key} value={key}>{periodLabel(period, key)}</option>)}
-        </select>
-        <select className="select lab-task-factory-select" value={factoryFilter} onChange={(event) => setFactoryFilter(event.target.value)} aria-label="按加工厂筛选统计">
-          <option value="ALL">全部加工厂</option>
-          {selectedFactoryMissing && <option value={factoryFilter}>{factoryFilter}</option>}
-          {report.factorySummaries.map((item) => <option key={item.factoryName} value={item.factoryName}>{item.factoryName}</option>)}
-        </select>
+        <label className="lab-task-select-wrap lab-task-period-select">
+          <CalendarDays size={14} />
+          <select className="select" value={periodKey} onChange={(event) => setPeriodKey(event.target.value)} aria-label="选择统计月份或年份">
+            {!periodOptions.includes(periodKey) && <option value={periodKey}>{periodLabel(period, periodKey)}</option>}
+            {periodOptions.map((key) => <option key={key} value={key}>{periodLabel(period, key)}</option>)}
+          </select>
+        </label>
+        <label className="lab-task-select-wrap lab-task-factory-select">
+          <Factory size={14} />
+          <select className="select" value={factoryFilter} onChange={(event) => setFactoryFilter(event.target.value)} aria-label="按加工厂筛选统计">
+            <option value="ALL">全部加工厂</option>
+            {selectedFactoryMissing && <option value={factoryFilter}>{factoryFilter}</option>}
+            {report.factorySummaries.map((item) => <option key={item.factoryName} value={item.factoryName}>{item.factoryName}</option>)}
+          </select>
+        </label>
       </div>
     </div>
 
@@ -99,7 +115,7 @@ export function LabTaskAnalytics({ onOpenOrder, standalone = false }: {
       <section className="lab-task-factories">
         <div className="lab-task-section-head">
           <h4>加工厂任务汇总</h4>
-          <span>点击加工厂名称筛选下方明细；数量按加工单登记值合计</span>
+          <span>点击厂名或“查看任务”筛选下方明细</span>
           {factoryFilter !== 'ALL' && <button type="button" className="notice-link" onClick={resetFactory}>查看全部加工厂</button>}
         </div>
         {report.factorySummaries.length ? <div className="table-wrap">
@@ -126,7 +142,7 @@ export function LabTaskAnalytics({ onOpenOrder, standalone = false }: {
       <section className="lab-task-detail-section">
         <div className="lab-task-section-head">
           <h4>任务明细 <span>{factoryFilter === 'ALL' ? '全部加工厂' : factoryFilter} · {report.lines.length} 单</span></h4>
-          <span>“厂签”是加工厂签收，“收回”是诊所收到寄回修复体；无寄出日期不推定归期，返工按发出单累计</span>
+          <span title="厂签指加工厂签收；收回指诊所收到寄回修复体。无寄出日期不推定归期，返工按发出单累计。">厂签 = 加工厂签收 · 收回 = 诊所收到修复体 · 返工按发出单累计</span>
         </div>
         {report.lines.length ? <div className="table-wrap lab-task-detail-wrap">
           <table className="data-table lab-task-detail-table">
@@ -142,10 +158,10 @@ export function LabTaskAnalytics({ onOpenOrder, standalone = false }: {
                   <td><LabOrderItemsTableContent order={order} showDelivery /></td>
                   <td>{order.labName}</td>
                   <td>共 {labOrderQuantity(order)} 件</td>
-                  <td className="lab-task-date-cell">{shortDate(order.sentAt)}</td>
-                  <td className="lab-task-date-cell">{shortDate(line.factorySignedAt)}</td>
-                  <td className="lab-task-date-cell">{shortDate(order.receivedAt)}</td>
-                  <td className="lab-task-date-cell">{shortDate(order.completedAt)}</td>
+                  <td className="lab-task-date-cell"><LabDateValue value={order.sentAt} /></td>
+                  <td className="lab-task-date-cell"><LabDateValue value={line.factorySignedAt} /></td>
+                  <td className="lab-task-date-cell"><LabDateValue value={order.receivedAt} /></td>
+                  <td className="lab-task-date-cell"><LabDateValue value={order.completedAt} /></td>
                   <td>{line.reworkCount
                     ? <Badge tone="orange">{line.reworkCount} 次</Badge>
                     : <span className="lab-task-table-muted">—</span>}

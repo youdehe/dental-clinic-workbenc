@@ -7,7 +7,7 @@ import {
 import { CLINIC_ID, db } from '@/data/db';
 import { VISIT_TYPE_LABELS } from '@/domain/labels';
 import type {
-  ClinicalAsset, Encounter, LabOrder, Patient, RecordTemplate, RecordTemplateCategory, RecordTextField, VisitType,
+  ClinicalAsset, Encounter, LabOrder, Patient, RecordTemplateCategory, RecordTextField, VisitType,
 } from '@/domain/types';
 import { labOrderDisplayName, labOrderQuantity } from '@/domain/labOrder';
 import { ageFromBirthDate, formatDate, nowIso, todayLocal } from '@/services/id';
@@ -16,6 +16,10 @@ import {
   RECORD_FIELD_KEYS, RECORD_FIELD_LABELS,
   RECORD_TEMPLATE_CATEGORIES, applyTemplateText, getRecordFieldSettings, saveRecordTemplate,
 } from '@/services/recordSettingsService';
+import { buildSuggestionIndex, detectSpecialties } from '@/services/clinicalSuggestionService';
+import { appendRecordSuggestion, recordContentSignature } from '@/services/recordQualityService';
+import { SuggestingTextarea } from './SuggestingTextarea';
+import { RecordQualityModal } from './RecordQualityModal';
 import { getAssetObjectUrl, importClinicalAsset } from '@/services/assetService';
 import { useSession } from '@/services/session';
 import { Badge, Button, useToast } from '@/components/ui';
@@ -82,6 +86,7 @@ export function RecordDrawer({
   const { toast } = useToast();
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
   const templates = useLiveQuery(() => db.recordTemplates.filter((item) => item.active).toArray(), [], []) ?? [];
+  const phrases = useLiveQuery(() => db.recordPhrases.filter((item) => item.active).toArray(), [], []) ?? [];
   const templateTypes = useLiveQuery(() => db.recordTemplateTypes.orderBy('sortOrder').toArray(), [], []) ?? [];
   const templateTypeNames = templateTypes.length ? templateTypes.map((item) => item.name) : RECORD_TEMPLATE_CATEGORIES;
   const history = useLiveQuery(
@@ -112,11 +117,9 @@ export function RecordDrawer({
   const [visitedAt, setVisitedAt] = useState('');
   const [dentistId, setDentistId] = useState('');
   const [nurseId, setNurseId] = useState('');
-  const [sideTab, setSideTab] = useState<'template' | 'history' | 'ai'>('template');
+  const [sideTab, setSideTab] = useState<'history' | 'ai'>('history');
   const [keyword, setKeyword] = useState('');
-  const [openTemplateId, setOpenTemplateId] = useState('');
   const [openHistoryId, setOpenHistoryId] = useState('');
-  const [expandedCategories, setExpandedCategories] = useState<RecordTemplateCategory[]>([]);
   const [previews, setPreviews] = useState<Array<{ id: string; url: string; name: string }>>([]);
   const [toothPicker, setToothPicker] = useState<{ field: RecordTextField; x: number; y: number } | null>(null);
   const [toothMap, setToothMap] = useState<Record<string, string[]>>({});
@@ -130,6 +133,9 @@ export function RecordDrawer({
   const [labEditing, setLabEditing] = useState<LabOrder | null>(null);
   const [labReturnAction, setLabReturnAction] = useState<'none' | 'close-record'>('none');
   const [saving, setSaving] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [qualitySession, setQualitySession] = useState(0);
+  const [reviewedSignature, setReviewedSignature] = useState('');
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -159,11 +165,9 @@ export function RecordDrawer({
     setVisitedAt(toInputDateTime(encounter?.scheduledAt));
     setDentistId(encounter?.dentistId ?? dentists[0]?.id ?? '');
     setNurseId(encounter?.nurseId ?? '');
-    setSideTab('template');
+    setSideTab('history');
     setKeyword('');
-    setOpenTemplateId('');
     setOpenHistoryId('');
-    setExpandedCategories([encounter?.visitType === 'NEW' ? '初诊' : '复诊']);
     setToothPicker(null);
     setToothMap({
       oralExam: splitTeeth(encounter?.oralExam),
@@ -175,6 +179,9 @@ export function RecordDrawer({
     } as Record<string, string[]>);
     setToothMarks(TOOTH_FIELDS.reduce((acc, field) => ({ ...acc, ...splitToothMarks(encounter?.[field]) }), {} as Record<string, string[]>));
     setTemplateModal(false);
+    setQualityOpen(false);
+    setQualitySession((before) => before + 1);
+    setReviewedSignature(encounter?.recordReviewSignature ?? '');
     setAddLabAfterSave(false);
     setLabFormOpen(false);
     setLabEditing(null);
@@ -214,35 +221,26 @@ export function RecordDrawer({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !templateModal && !labFormOpen) onClose();
+      if (event.key === 'Escape' && !templateModal && !labFormOpen && !qualityOpen) onClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [open, templateModal, labFormOpen, onClose]);
+  }, [open, templateModal, labFormOpen, qualityOpen, onClose]);
 
-  const filteredTemplates = useMemo(() => {
-    const query = keyword.trim().toLowerCase();
-    return templates
-      .filter((item) => !query
-        || item.name.toLowerCase().includes(query)
-        || RECORD_FIELD_KEYS.some((key) => item[key]?.toLowerCase().includes(query)))
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-  }, [templates, keyword]);
-
-  const templateGroups = useMemo(() => {
-    const known = new Set(templateTypeNames);
-    const groups = templateTypeNames.map((category) => ({ category, items: filteredTemplates.filter((item) => item.category === category) }));
-    // 兼容历史模板中未登记为类型的分类，避免模板在侧栏不可见。
-    const extras = [...new Set(filteredTemplates.map((item) => item.category))]
-      .filter((category) => category && !known.has(category))
-      .map((category) => ({ category, items: filteredTemplates.filter((item) => item.category === category) }));
-    return [...groups, ...extras].filter((group) => group.items.length > 0);
-  }, [filteredTemplates, templateTypeNames]);
+  const suggestionIndex = useMemo(() => buildSuggestionIndex({ templates, phrases }), [templates, phrases]);
+  const allRecordText = RECORD_FIELD_KEYS.map((key) => values[key]).join('\n');
+  const detectedSpecialties = useMemo(() => detectSpecialties(allRecordText), [allRecordText]);
+  const specialtyKeys = useMemo(() => detectedSpecialties.map((item) => item.key), [detectedSpecialties]);
 
   const historyRecords = useMemo(() => history
     .filter((item) => item.id !== encounter?.id && rowHasContent(item as unknown as Record<string, string | undefined>))
+    .filter((item) => {
+      const query = keyword.trim().toLowerCase();
+      if (!query) return true;
+      return RECORD_FIELD_KEYS.some((key) => item[key]?.toLowerCase().includes(query));
+    })
     .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
-    .slice(0, 20), [history, encounter?.id]);
+    .slice(0, 20), [history, encounter?.id, keyword]);
 
   if (!open) return null;
 
@@ -251,6 +249,9 @@ export function RecordDrawer({
   };
 
   const hasContent = RECORD_FIELD_KEYS.some((key) => values[key].trim());
+  const currentSignature = recordContentSignature(values);
+  const reviewStale = !!reviewedSignature && reviewedSignature !== currentSignature;
+  const isReviewed = !!reviewedSignature && !reviewStale;
 
   const mergeText = (key: RecordTextField, content?: string) => {
     if (!content?.trim()) return false;
@@ -260,12 +261,6 @@ export function RecordDrawer({
       [key]: before[key].trim() ? `${before[key].trimEnd()}\n${applied}` : applied,
     }));
     return true;
-  };
-
-  const applyAll = (template: RecordTemplate) => {
-    let count = 0;
-    RECORD_FIELD_KEYS.forEach((key) => { if (mergeText(key, template[key])) count += 1; });
-    toast(count ? `已全部引用「${template.name}」，追加到 ${count} 个字段` : '该模板没有可引用的内容', count ? 'success' : 'info');
   };
 
   const openToothPicker = (key: RecordTextField, target: HTMLButtonElement) => {
@@ -305,7 +300,7 @@ export function RecordDrawer({
   };
 
   /** 保存当前病历正文；直接添加入口也复用它，避免加工单关联尚未保存的内容。 */
-  const saveRecord = async (): Promise<Encounter | null> => {
+  const saveRecord = async (review = false): Promise<Encounter | null> => {
     if (!currentUser) return null;
     if (!encounter) {
       toast('请先为该患者建立本次就诊，再书写病历。', 'info');
@@ -318,6 +313,8 @@ export function RecordDrawer({
     setSaving(true);
     try {
       const start = new Date(visitedAt);
+      const signature = recordContentSignature(values);
+      const preserveReview = !review && !!reviewedSignature && reviewedSignature === signature;
       const saved = await saveEncounter({
         ...encounter,
         dentistId: dentistId || encounter.dentistId,
@@ -325,11 +322,17 @@ export function RecordDrawer({
         visitType,
         scheduledAt: Number.isNaN(start.getTime()) ? encounter.scheduledAt : start.toISOString(),
         ...values,
-        // 只有点击病历抽屉的保存 / 保存并打印，才更新病历完成状态。
+        // 只有点击病历抽屉的保存 / 保存并打印，才更新病历保存状态。
         recordWrittenAt: nowIso(),
         recordHasContent: hasContent,
+        // 未改正文的普通保存保留原审核；正文变化后需重新审核。
+        recordReviewedAt: review ? nowIso() : preserveReview ? undefined : '',
+        recordReviewedBy: review ? currentUser.id : preserveReview ? undefined : '',
+        recordReviewSignature: review ? signature : preserveReview ? undefined : '',
       }, currentUser.id);
-      toast('病历已保存');
+      if (review) setReviewedSignature(signature);
+      else if (!preserveReview) setReviewedSignature('');
+      toast(review ? '病历已完成规范核对并保存' : '病历已保存');
       onSaved?.(saved);
       return saved;
     } catch (error) {
@@ -465,6 +468,14 @@ export function RecordDrawer({
 
         <div className="record-body">
           <section className="record-form-scroll">
+            <div className="record-specialty-bar">
+              <span className="record-specialty-icon"><Sparkles size={13} /></span>
+              <span className="record-specialty-label">识别专科</span>
+              {detectedSpecialties.length ? <span className="record-specialty-tags">
+                {detectedSpecialties.slice(0, 5).map((item) => <em key={item.key}>{item.label}</em>)}
+              </span> : <span className="record-specialty-empty">书写后自动识别，可同时识别多个专科</span>}
+              <span className="record-specialty-tip">输入时弹出短语，↑↓ 选择、Enter 填入</span>
+            </div>
             <div className="record-form">
               {visibleFieldKeys.map((key) => {
                 const toothRow = TOOTH_FIELDS.includes(key);
@@ -480,13 +491,16 @@ export function RecordDrawer({
                         onClick={(event) => openToothPicker(key, event.currentTarget)}
                       />}
                       <div className="record-textarea-wrap">
-                        <textarea
+                        <SuggestingTextarea
+                          field={key}
                           className="record-textarea"
-                          maxLength={FIELD_LIMIT}
-                          rows={1}
                           value={values[key]}
-                          placeholder="请输入"
-                          onChange={(event) => setField(key, event.target.value)}
+                          onChange={(next) => setField(key, next)}
+                          index={suggestionIndex}
+                          specialties={specialtyKeys}
+                          maxLength={FIELD_LIMIT}
+                          ariaLabel={RECORD_FIELD_LABELS[key]}
+                          placeholder="请输入，输入关键词可联想常用短语"
                         />
                       </div>
                       {toothRow && <button
@@ -563,47 +577,16 @@ export function RecordDrawer({
 
           <aside className="record-side">
             <div className="record-side-tabs">
-              <button type="button" className={sideTab === 'template' ? 'active' : ''} onClick={() => setSideTab('template')}>病历模板</button>
               <button type="button" className={sideTab === 'history' ? 'active' : ''} onClick={() => setSideTab('history')}>历史病历</button>
               <button type="button" className={`record-ai-tab${sideTab === 'ai' ? ' active' : ''}`} onClick={() => setSideTab('ai')}>AI病历<Sparkles size={11} /></button>
             </div>
 
             {sideTab !== 'ai' && <div className="record-side-search">
               <Search size={13} />
-              <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="请输入关键词" aria-label="搜索病历模板或历史病历" />
+              <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索历史病历" aria-label="搜索历史病历" />
             </div>}
 
             <div className="record-side-scroll">
-              {sideTab === 'template' && (templateGroups.length ? templateGroups.map((group) => {
-                const openGroup = expandedCategories.includes(group.category) || !!keyword.trim();
-                return <div className="record-template-group" key={group.category}>
-                  <button type="button" className={`record-group-head${openGroup ? ' open' : ''}`} onClick={() => setExpandedCategories((before) => before.includes(group.category) ? before.filter((item) => item !== group.category) : [...before, group.category])}>
-                    {openGroup ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>{group.category}</span><em>{group.items.length}</em>
-                  </button>
-                  {openGroup && group.items.map((template) => {
-                    const expanded = openTemplateId === template.id;
-                    return <div className={`record-template-item${expanded ? ' expanded' : ''}`} key={template.id}>
-                      <div className="record-template-title">
-                        <button type="button" className="record-template-name" onClick={() => setOpenTemplateId(expanded ? '' : template.id)}>
-                          {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                          <span>{template.name}</span>
-                        </button>
-                        <button type="button" className="record-cite-all" onClick={() => applyAll(template)}><Quote size={11} />全部引用</button>
-                      </div>
-                      {expanded && RECORD_FIELD_KEYS.filter((key) => template[key]?.trim()).map((key) => (
-                        <div className="record-template-line" key={key}>
-                          <span className="record-template-field">{RECORD_FIELD_LABELS[key]}：</span>
-                          <p>{template[key]}</p>
-                          <button type="button" className="record-cite" title="引用到当前病历" onClick={() => {
-                            if (mergeText(key, template[key])) toast(`已引用到「${RECORD_FIELD_LABELS[key]}」`);
-                          }}><Quote size={11} />引用</button>
-                        </div>
-                      ))}
-                    </div>;
-                  })}
-                </div>;
-              }) : <div className="record-side-empty">暂无启用的病历模板，可在设置 → 病历设置中维护。</div>)}
-
               {sideTab === 'history' && (historyRecords.length ? historyRecords.map((item) => {
                 const expanded = openHistoryId === item.id;
                 return <div className={`record-template-item${expanded ? ' expanded' : ''}`} key={item.id}>
@@ -628,23 +611,57 @@ export function RecordDrawer({
 
               {sideTab === 'ai' && <div className="record-ai-panel">
                 <Sparkles size={20} />
-                <strong>AI 病历尚未接入</strong>
-                <p>本机版本不调用云端大模型，不会生成模拟病历。可先使用左侧病历模板、常用词条和历史病历引用完成书写。</p>
+                <strong>AI 病历生成尚未接入</strong>
+                <p>AI 助手不能自动书写或签署病历，也不会生成模拟病历。书写时可直接使用输入框的专科联想短语，或引用该患者的历史病历。</p>
+                <Button size="sm" variant="secondary" onClick={() => { onClose(); navigate('/ai-theme'); }}>前往 AI 助手设置</Button>
               </div>}
             </div>
           </aside>
         </div>
 
         <footer className="record-foot">
-          <span className="record-foot-hint">{encounter ? `关联就诊 ${formatDate(encounter.scheduledAt, true)}` : '当前患者还没有本次就诊记录'}</span>
+          <span className={`record-foot-hint${isReviewed ? ' reviewed' : reviewStale ? ' review-stale' : ''}`}>
+            {encounter
+              ? isReviewed ? '✓ 本次病历已完成规范核对' : reviewStale ? '病历内容已修改，需重新规范核对' : `关联就诊 ${formatDate(encounter.scheduledAt, true)}`
+              : '当前患者还没有本次就诊记录'}
+          </span>
           <div className="record-foot-actions">
             <button type="button" className="record-btn" onClick={onClose}>取消</button>
             <button type="button" className="record-btn" disabled={!hasContent || !isAdmin || saving} title={isAdmin ? '把当前内容另存为病历模板' : '仅门诊管理员可维护模板'} onClick={() => { setTemplateModal(true); setTemplateName(''); setTemplateCategory(visitType === 'NEW' ? '初诊' : '复诊'); }}>另存为模板</button>
             <button type="button" className="record-btn" disabled={saving || !encounter} onClick={() => void persist(true)}>保存并打印</button>
-            <button type="button" className="record-btn record-btn-primary" disabled={saving || !encounter} onClick={() => void persist(false)}>保存</button>
+            <button type="button" className="record-btn" disabled={saving || !encounter} onClick={() => void persist(false)}>保存草稿</button>
+            <button type="button" className="record-btn record-btn-primary" disabled={saving || !encounter || !hasContent} onClick={() => setQualityOpen(true)}>规范检查并完成</button>
           </div>
         </footer>
       </div>
+
+      <RecordQualityModal
+        open={qualityOpen}
+        values={values}
+        visitType={visitType}
+        visibleFields={visibleFieldKeys}
+        requiredFields={RECORD_FIELD_KEYS.filter((key) => fieldSettings.fields[key].visible && fieldSettings.fields[key].requiredOnComplete)}
+        specialties={specialtyKeys}
+        reviewKey={`${encounter?.id ?? 'new'}:${qualitySession}`}
+        saving={saving}
+        onClose={() => setQualityOpen(false)}
+        onApply={(field, suggestion) => setValues((before) => ({ ...before, [field]: appendRecordSuggestion(before[field], suggestion) }))}
+        onLocate={(field) => {
+          setQualityOpen(false);
+          requestAnimationFrame(() => {
+            const node = document.querySelector<HTMLTextAreaElement>(`[data-record-field="${field}"]`);
+            node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            node?.focus();
+          });
+        }}
+        onConfirm={async () => {
+          const saved = await saveRecord(true);
+          if (saved) {
+            setQualityOpen(false);
+            onClose();
+          }
+        }}
+      />
 
       {toothPicker && <ToothPopover
         x={toothPicker.x}

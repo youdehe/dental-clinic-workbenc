@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CalendarDays, CreditCard, Plus, RefreshCw, RotateCcw, Search, Settings2, WalletCards,
+  ArrowRight, CalendarDays, CreditCard, Gift, Plus, ReceiptText, RefreshCw,
+  RotateCcw, Search, Settings2, WalletCards,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type {
-  FinancePaymentMethod, MemberAccount, MemberLedgerEntry, MemberSettlement, Membership,
-  MembershipLevel, MemberPlan, MemberSettings, Patient,
+  CouponInstance, CouponTemplate, FinancePaymentMethod, MemberAccount, MemberLedgerEntry, MemberSettlement, Membership,
+  MembershipLevel, MemberPlan, MemberSettings, Patient, Receivable,
 } from '@/domain/types';
 import { db } from '@/data/db';
 import { useSession } from '@/services/session';
@@ -24,7 +25,10 @@ import {
   rechargeMemberAccount, reverseMemberSettlement, settlementPaymentLabel,
 } from '@/services/memberWalletService';
 import { FINANCE_PAYMENT_LABELS, formatMoneyFen, parseAmountToFen, toAmountInput } from '@/services/financeService';
+import { billOutstandingFen, normalizeLegacyReceived } from '@/services/checkoutService';
 import { todayLocal } from '@/services/id';
+import { scopeSummary } from './MemberScopeEditor';
+import { CheckoutModal } from '@/pages/CheckoutPage';
 
 export const MEMBER_LEDGER_LABELS: Record<MemberLedgerEntry['kind'], string> = {
   RECHARGE: '储值充值',
@@ -78,12 +82,14 @@ export function MembershipCardDialog({
   const [paymentMethod, setPaymentMethod] = useState<FinancePaymentMethod>('CASH');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const [requestKey, setRequestKey] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open || !patient) return;
     setError('');
     setSaving(false);
+    setRequestKey(crypto.randomUUID());
     setPackageId('');
     setLevel('VIP');
     setPlanName('VIP 会员卡');
@@ -144,6 +150,7 @@ export function MembershipCardDialog({
         isRenewal: mode === 'RENEW' || !!current || !!upcomingMembership(rows),
         previousId: current?.id ?? upcomingMembership(rows)?.id,
         packageId: packageId || undefined,
+        requestKey,
         note,
         feePaid,
         paymentMethod,
@@ -192,6 +199,12 @@ export function MembershipCardDialog({
       <Field label="开始日期" required><DateTimePicker value={startDate} onChange={changeStart} /></Field>
       <Field label="到期日期" required><DateTimePicker value={endDate} onChange={setEndDate} /></Field>
     </div>
+    {selectedPlan && <div className="membership-plan-benefit-preview">
+      <strong>本次套餐权益</strong>
+      <span>{selectedPlan.discountEnabled ? `${selectedPlan.discountPercent}% 折扣 · ${scopeSummary(selectedPlan.discountScope)} · ${(selectedPlan.discountThresholdFen ?? 0) > 0 ? `适用项目满 ¥${formatMoneyFen(selectedPlan.discountThresholdFen ?? 0)}` : '无门槛'}` : '治疗项目不打折，且不叠加等级默认折扣'}</span>
+      <span>{selectedPlan.couponGrants?.length ? `开卡 / 续费赠券：${selectedPlan.couponGrants.map((grant) => `${grant.name ?? '优惠券'} × ${grant.quantity}`).join('、')}` : '本套餐不赠送优惠券'}</span>
+      <small>开卡后按以上配置保存权益快照；后续修改套餐不影响本次已开的卡。</small>
+    </div>}
     {mode === 'RENEW' && <div className="form-hint-box">续费从现有生效或待生效卡的最晚到期日次日开始，不会缩短原有效期；也可手动调整日期。</div>}
     <label className="checkbox-row member-fee-paid">
       <input type="checkbox" checked={feePaid} onChange={(event) => setFeePaid(event.target.checked)} />
@@ -272,7 +285,13 @@ export function PointsAdjustDialog({ open, patient, onClose, onSaved }: {
 }
 
 /** 患者会员工作台：会员卡、余额积分、充值和流水。独立会员中心也复用。 */
-export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { patient: Patient; onPatientChange?: (patient: Patient) => void; onDataChanged?: () => void | Promise<void> }) {
+export function MembershipPanel({ patient, onPatientChange, onDataChanged, onGoToFinance }: {
+  patient: Patient;
+  onPatientChange?: (patient: Patient) => void;
+  onDataChanged?: () => void | Promise<void>;
+  /** 会员中心等没有收费页签的场景，可由外层关闭弹窗并跳转患者收费。 */
+  onGoToFinance?: () => void;
+}) {
   const { currentUser } = useSession();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -280,26 +299,40 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
   const [account, setAccount] = useState<MemberAccount>();
   const [ledger, setLedger] = useState<MemberLedgerEntry[]>([]);
   const [settlements, setSettlements] = useState<MemberSettlement[]>([]);
+  const [receivables, setReceivables] = useState<Receivable[]>([]);
+  const [coupons, setCoupons] = useState<CouponInstance[]>([]);
+  const [couponTemplates, setCouponTemplates] = useState<CouponTemplate[]>([]);
+  const [checkoutBillId, setCheckoutBillId] = useState<string | null>(null);
+  const [checkoutCouponId, setCheckoutCouponId] = useState<string | null>(null);
+  const [couponFilter, setCouponFilter] = useState<'AVAILABLE' | 'ALL'>('AVAILABLE');
+  const [showAllBills, setShowAllBills] = useState(false);
   const [loading, setLoading] = useState(true);
   const [cardDialog, setCardDialog] = useState<CardDialogMode | null>(null);
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [pointsOpen, setPointsOpen] = useState(false);
-  const [historyTab, setHistoryTab] = useState<'LEDGER' | 'SETTLEMENTS' | 'CARDS'>('LEDGER');
+  const [historyTab, setHistoryTab] = useState<'LEDGER' | 'COUPONS' | 'SETTLEMENTS' | 'CARDS'>('LEDGER');
   const [cancelling, setCancelling] = useState<Membership>();
   const [cancelReason, setCancelReason] = useState('');
   const [reversing, setReversing] = useState<MemberSettlement>();
   const [reverseReason, setReverseReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+  const outstandingRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [cards, nextAccount, nextLedger, nextSettlements] = await Promise.all([
+      const [cards, nextAccount, nextLedger, nextSettlements, nextReceivables, nextCoupons, nextCouponTemplates] = await Promise.all([
         db.memberships.where('patientId').equals(patient.id).toArray(),
         getMemberAccount(patient.id), listPatientLedger(patient.id), listPatientSettlements(patient.id),
+        db.receivables.where('patientId').equals(patient.id).toArray(),
+        db.couponInstances.where('patientId').equals(patient.id).toArray(),
+        db.couponTemplates.toArray(),
       ]);
       setMemberships(cards.filter((item) => !item.deletedAt).sort((a, b) => b.startDate.localeCompare(a.startDate)));
       setAccount(nextAccount); setLedger(nextLedger); setSettlements(nextSettlements);
+      setReceivables(nextReceivables.filter((bill) => !bill.deletedAt && bill.status !== 'VOID'));
+      setCoupons(nextCoupons.filter((coupon) => !coupon.deletedAt));
+      setCouponTemplates(nextCouponTemplates);
     } finally { setLoading(false); }
   }, [patient.id]);
   const reloadAfterMutation = useCallback(async () => {
@@ -312,6 +345,35 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
   const upcoming = upcomingMembership(memberships);
   const canManage = currentUser?.role === 'ADMIN';
   const daysToExpiry = active ? Math.ceil((new Date(`${active.endDate}T12:00:00`).getTime() - new Date(`${todayLocal()}T12:00:00`).getTime()) / 86400000) : null;
+  const outstandingBills = useMemo(() => receivables.map((bill) => ({
+    bill: normalizeLegacyReceived(bill), outstandingFen: billOutstandingFen(bill),
+  })).filter((row) => row.outstandingFen > 0).sort((a, b) => (
+    b.bill.openedAt ?? b.bill.issuedAt).localeCompare(a.bill.openedAt ?? a.bill.issuedAt)), [receivables]);
+  const outstandingFen = outstandingBills.reduce((sum, row) => sum + row.outstandingFen, 0);
+  const openBillId = outstandingBills[0]?.bill.id;
+  const isCouponUsable = useCallback((coupon: CouponInstance) => {
+    const template = couponTemplates.find((item) => item.id === coupon.templateId);
+    return coupon.status === 'ISSUED' && !coupon.deletedAt
+      && coupon.validFrom <= todayLocal() && coupon.validUntil >= todayLocal()
+      && !!template?.active && !template.deletedAt;
+  }, [couponTemplates]);
+  const usableCoupons = useMemo(() => coupons.filter(isCouponUsable), [coupons, isCouponUsable]);
+  const goToFinance = () => {
+    if (onGoToFinance) onGoToFinance();
+    else navigate(`/patients/${patient.id}?tab=finance`);
+  };
+  const openCharge = (billId?: string, couponId?: string) => {
+    setCheckoutCouponId(couponId ?? null);
+    if (billId) {
+      setCheckoutBillId(billId);
+    } else if (outstandingBills.length > 1) {
+      setShowAllBills(true);
+      window.setTimeout(() => outstandingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0);
+      toast(`该患者有 ${outstandingBills.length} 张待收账单，请先选择本次要结算的账单。`, 'info');
+    } else if (openBillId) {
+      setCheckoutBillId(openBillId);
+    } else goToFinance();
+  };
 
   const confirmCancel = async () => {
     if (!cancelling || !currentUser) return;
@@ -342,6 +404,7 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
         {upcoming && <div className="membership-upcoming">待生效：{upcoming.planName} · {upcoming.startDate} 开始</div>}
         <div className="membership-card-actions">
           <Button size="sm" variant="primary" icon={<Plus size={15} />} onClick={() => setCardDialog(active || upcoming ? 'RENEW' : 'CREATE')}>{active || upcoming ? '续费 / 续期' : '开通会员卡'}</Button>
+          {outstandingFen > 0 && <Button size="sm" icon={<ReceiptText size={14} />} onClick={() => openCharge()}>去收款 ¥{formatMoneyFen(outstandingFen)}</Button>}
           {active && canManage && <Button size="sm" variant="ghost" onClick={() => { setCancelling(active); setCancelReason(''); }}>取消会员</Button>}
         </div>
       </div>
@@ -355,10 +418,43 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
       </div>
     </div>
 
+    <div className="member-next-strip" aria-label="会员待办与快捷入口">
+      <button type="button" className="member-next-item debt" onClick={() => outstandingBills.length && setHistoryTab('SETTLEMENTS')}>
+        <span className="member-next-icon"><ReceiptText size={17} /></span>
+        <span><small>待收欠费</small><strong>¥{formatMoneyFen(outstandingFen)}</strong><em>{outstandingBills.length ? `${outstandingBills.length} 张账单待收款` : '暂无待收账单'}</em></span>
+        {!!outstandingBills.length && <ArrowRight size={14} />}
+      </button>
+      <button type="button" className="member-next-item coupon" onClick={() => setHistoryTab('COUPONS')}>
+        <span className="member-next-icon"><Gift size={17} /></span>
+        <span><small>有效优惠券</small><strong>{usableCoupons.length} 张</strong><em>{usableCoupons.length ? '门槛与项目适用性以收费页为准' : '暂无未使用且在有效期内的券'}</em></span>
+        <ArrowRight size={14} />
+      </button>
+      <button type="button" className="member-next-item" onClick={() => setRechargeOpen(true)}>
+        <span className="member-next-icon"><WalletCards size={17} /></span>
+        <span><small>储值余额</small><strong>¥{formatMoneyFen(account?.balanceFen ?? 0)}</strong><em>充值与余额消费逐笔可查</em></span>
+        <ArrowRight size={14} />
+      </button>
+      <button type="button" className="member-next-item" onClick={goToFinance}>
+        <span className="member-next-icon"><ReceiptText size={17} /></span>
+        <span><small>完整收费记录</small><strong>账单与流水</strong><em>查看收费总览、减免和冲正</em></span>
+        <ArrowRight size={14} />
+      </button>
+    </div>
+
+    {outstandingBills.length > 0 && <div className="member-outstanding-list" ref={outstandingRef}>
+      <div className="member-section-title"><strong>待收账单{showAllBills ? `（全部 ${outstandingBills.length} 张）` : ''}</strong><span>点击账单直接收款；用券后所选项目需一次结清</span></div>
+      {(showAllBills ? outstandingBills : outstandingBills.slice(0, 3)).map(({ bill, outstandingFen: amount }) => <div key={bill.id} className="member-outstanding-row">
+        <div><strong>{bill.billNo}</strong><small>{bill.openedAt?.slice(0, 10) ?? bill.issuedAt} · {bill.items.length} 个项目</small></div>
+        <span>待收 <b>¥{formatMoneyFen(amount)}</b></span>
+        <Button size="sm" variant="primary" onClick={() => openCharge(bill.id, checkoutCouponId ?? undefined)}>收款</Button>
+      </div>)}
+      {outstandingBills.length > 3 && !showAllBills && <button type="button" className="member-more-bills" onClick={() => setShowAllBills(true)}>还有 {outstandingBills.length - 3} 张待收账单，展开选择 <ArrowRight size={13} /></button>}
+    </div>}
+
     <div className="card membership-history-card">
       <div className="membership-history-header">
         <div className="tabs" role="tablist">
-          {([['LEDGER', '余额 / 积分流水'], ['SETTLEMENTS', '收款与冲正'], ['CARDS', '会员卡历史']] as const).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={historyTab === key} className={`tab${historyTab === key ? ' active' : ''}`} onClick={() => setHistoryTab(key)}>{label}</button>)}
+          {([['LEDGER', '余额 / 积分流水'], ['COUPONS', '优惠券'], ['SETTLEMENTS', '收款与冲正'], ['CARDS', '会员卡历史']] as const).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={historyTab === key} className={`tab${historyTab === key ? ' active' : ''}`} onClick={() => setHistoryTab(key)}>{label}</button>)}
         </div>
         <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} onClick={() => void load()}>刷新</Button>
       </div>
@@ -366,8 +462,16 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
         {historyTab === 'LEDGER' && (ledger.length ? <div className="table-scroll"><table className="data-table compact-table"><thead><tr><th>时间</th><th>类型</th><th>说明</th><th className="numeric">余额变动</th><th className="numeric">积分变动</th><th className="numeric">交易后余额 / 积分</th></tr></thead><tbody>
           {ledger.map((entry) => <tr key={entry.id}><td className="nowrap">{entry.occurredAt.replace('T', ' ').slice(0, 16)}</td><td><Badge tone={entry.kind.includes('REFUND') || entry.kind === 'POINTS_RETURN' ? 'green' : entry.kind.includes('REVOKE') || entry.kind === 'POINTS_REDEEM' ? 'orange' : 'blue'}>{MEMBER_LEDGER_LABELS[entry.kind]}</Badge></td><td className="membership-note-cell" title={entry.note}>{entry.note || '—'}</td><td className={`numeric ${entry.balanceChangeFen > 0 ? 'text-green' : entry.balanceChangeFen < 0 ? 'text-red' : ''}`}>{entry.balanceChangeFen ? `${entry.balanceChangeFen > 0 ? '+' : ''}${formatMoneyFen(entry.balanceChangeFen)}` : '—'}</td><td className={`numeric ${entry.pointsChange > 0 ? 'text-green' : entry.pointsChange < 0 ? 'text-red' : ''}`}>{entry.pointsChange ? `${entry.pointsChange > 0 ? '+' : ''}${entry.pointsChange}` : '—'}</td><td className="numeric nowrap">¥{formatMoneyFen(entry.balanceAfterFen)} / {entry.pointsAfter}</td></tr>)}
         </tbody></table></div> : <EmptyState compact title="暂无余额或积分流水" description="充值、余额消费和积分变动会逐笔记录在这里。" />)}
-        {historyTab === 'SETTLEMENTS' && (settlements.length ? <div className="table-scroll"><table className="data-table compact-table"><thead><tr><th>收款时间</th><th>结算单号</th><th>支付构成</th><th className="numeric">本次收款</th><th className="numeric">获得积分</th><th>状态</th><th>操作</th></tr></thead><tbody>
-          {settlements.map((settlement) => <tr key={settlement.id} className={settlement.status === 'REVERSED' ? 'row-reversed' : ''}><td className="nowrap">{settlement.occurredAt.replace('T', ' ').slice(0, 16)}</td><td className="mono">{settlement.settlementNo}</td><td>{settlementPaymentLabel(settlement)}</td><td className="numeric">¥{formatMoneyFen(settlement.totalFen)}</td><td className="numeric">{settlement.pointsEarned}</td><td>{settlement.status === 'REVERSED' ? <Badge tone="red">已冲正</Badge> : <Badge tone="green">有效</Badge>}</td><td>{settlement.status === 'ACTIVE' && canManage ? <Button size="sm" variant="link" icon={<RotateCcw size={13} />} onClick={() => { setReversing(settlement); setReverseReason(''); }}>退费冲正</Button> : <span className="text-muted">{settlement.reversalReason || '—'}</span>}</td></tr>)}
+        {historyTab === 'COUPONS' && <PatientCouponList
+          coupons={coupons}
+          templates={couponTemplates}
+          filter={couponFilter}
+          onFilterChange={setCouponFilter}
+          onCharge={(couponId) => openCharge(undefined, couponId)}
+          onViewBills={goToFinance}
+        />}
+        {historyTab === 'SETTLEMENTS' && (settlements.length ? <div className="table-scroll"><table className="data-table compact-table"><thead><tr><th>收款时间</th><th>结算单号</th><th>支付构成</th><th className="numeric">实际支付 / 券抵</th><th className="numeric">获得积分</th><th>状态</th><th>操作</th></tr></thead><tbody>
+          {settlements.map((settlement) => <tr key={settlement.id} className={settlement.status === 'REVERSED' ? 'row-reversed' : ''}><td className="nowrap">{settlement.occurredAt.replace('T', ' ').slice(0, 16)}</td><td className="mono">{settlement.settlementNo}</td><td>{settlementPaymentLabel(settlement)}</td><td className="numeric">¥{formatMoneyFen(settlement.totalFen - (settlement.couponDiscountFen ?? 0))}{!!settlement.couponDiscountFen && <div className="table-subtext">券抵 ¥{formatMoneyFen(settlement.couponDiscountFen)}</div>}</td><td className="numeric">{settlement.pointsEarned}</td><td>{settlement.status === 'REVERSED' ? <Badge tone="red">已冲正</Badge> : <Badge tone="green">有效</Badge>}</td><td>{settlement.status === 'ACTIVE' && canManage ? <Button size="sm" variant="link" icon={<RotateCcw size={13} />} onClick={() => { setReversing(settlement); setReverseReason(''); }}>退费冲正</Button> : <span className="text-muted">{settlement.reversalReason || '—'}</span>}</td></tr>)}
         </tbody></table></div> : <EmptyState compact title="暂无结算批次" description="每次收款都会生成可追溯批次，支持管理员整批冲正。" />)}
         {historyTab === 'CARDS' && (memberships.length ? <div className="table-scroll"><table className="data-table compact-table"><thead><tr><th>会员卡</th><th>等级</th><th>有效期</th><th className="numeric">卡费</th><th>类型</th><th>状态</th></tr></thead><tbody>
           {memberships.map((card) => <tr key={card.id}><td><strong>{card.planName}</strong>{card.packageDiscountPercent !== undefined && <div className="table-subtext">指定套餐 · {card.packageDiscountPercent < 100 ? `${card.packageDiscountPercent}% 折扣` : '无优惠折扣'}</div>}{card.note && <div className="table-subtext">{card.note}</div>}</td><td>{MEMBERSHIP_LEVEL_LABELS[card.level]}</td><td className="nowrap">{card.startDate} 至 {card.endDate}</td><td className="numeric">¥{formatMoneyFen(card.feeFen)}</td><td>{card.isRenewal ? '续费' : '新开卡'}</td><td><MembershipBadge membership={card} /></td></tr>)}
@@ -378,6 +482,7 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
     <div className="membership-patient-link"><Button variant="link" size="sm" onClick={() => navigate(`/patients/${patient.id}`)}>查看患者完整档案</Button>{onPatientChange && <span className="text-muted">当前患者：{patient.name}</span>}</div>
 
     <MembershipCardDialog open={!!cardDialog} patient={patient} mode={cardDialog ?? 'CREATE'} onClose={() => setCardDialog(null)} onSaved={reloadAfterMutation} />
+    <CheckoutModal billId={checkoutBillId} initialCouponInstanceId={checkoutCouponId} onClose={() => { setCheckoutBillId(null); setCheckoutCouponId(null); void reloadAfterMutation(); }} />
     <RechargeDialog open={rechargeOpen} patient={patient} onClose={() => setRechargeOpen(false)} onSaved={reloadAfterMutation} />
     <PointsAdjustDialog open={pointsOpen} patient={patient} onClose={() => setPointsOpen(false)} onSaved={reloadAfterMutation} />
     <Modal open={!!cancelling} onClose={() => setCancelling(undefined)} title="取消会员卡" width={460} footer={<><Button onClick={() => setCancelling(undefined)}>保留会员卡</Button><Button variant="danger" loading={actionLoading} onClick={confirmCancel}>确认取消</Button></>}>
@@ -386,8 +491,8 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged }: { p
     </Modal>
     <Modal open={!!reversing} onClose={() => setReversing(undefined)} title="退费并冲正原结算" width={540} footer={<><Button onClick={() => setReversing(undefined)}>取消</Button><Button variant="danger" loading={actionLoading} onClick={confirmReverse}>确认退费冲正</Button></>}>
       {reversing && <div className="reversal-warning">
-        <strong>{reversing.settlementNo} · ¥{formatMoneyFen(reversing.totalFen)}</strong>
-        <ul><li>恢复应收单及对应项目未收金额，已核销项目需重新核对。</li><li>现金/移动支付 ¥{formatMoneyFen(reversing.cashFen)} 登记患者退款，请核对实际原路退回。</li><li>储值余额 ¥{formatMoneyFen(reversing.balanceFen)} 退回账户；返还使用的 {reversing.pointsUsed} 积分，并扣回本次赠送的 {reversing.pointsEarned} 积分。</li><li>原流水保留并标记作废，不删除历史记录；每批仅可冲正一次。</li></ul>
+        <strong>{reversing.settlementNo} · 原核销 ¥{formatMoneyFen(reversing.totalFen)}（实际支付 ¥{formatMoneyFen(reversing.totalFen - (reversing.couponDiscountFen ?? 0))}）</strong>
+        <ul><li>恢复应收单及对应项目未收金额，已核销项目需重新核对。</li><li>现金/移动支付 ¥{formatMoneyFen(reversing.cashFen)} 登记患者退款，请核对实际原路退回。</li><li>储值余额 ¥{formatMoneyFen(reversing.balanceFen)} 退回账户；返还使用的 {reversing.pointsUsed} 积分，并扣回本次赠送的 {reversing.pointsEarned} 积分。</li>{!!reversing.couponDiscountFen && <li>本批次券抵 ¥{formatMoneyFen(reversing.couponDiscountFen)}：冲正后有效券恢复为未使用；若已过期则作废且不恢复，不退还现金。</li>}<li>原流水保留并标记作废，不删除历史记录；每批仅可冲正一次。</li></ul>
       </div>}
       <Field label="退费冲正原因" required><textarea className="form-control" rows={2} value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} /></Field>
     </Modal>
@@ -438,6 +543,60 @@ export function MemberRulesDialog({ open, settings, onClose, onSaved }: {
     </div>
     {error && <div className="form-error">{error}</div>}
   </Modal>;
+}
+
+function PatientCouponList({ coupons, templates, filter, onFilterChange, onCharge, onViewBills }: {
+  coupons: CouponInstance[];
+  templates: CouponTemplate[];
+  filter: 'AVAILABLE' | 'ALL';
+  onFilterChange: (filter: 'AVAILABLE' | 'ALL') => void;
+  onCharge: (couponId?: string) => void;
+  onViewBills: () => void;
+}) {
+  const today = todayLocal();
+  const rows = useMemo(() => [...coupons].sort((a, b) => b.issuedAt.localeCompare(a.issuedAt)), [coupons]);
+  const templateMap = useMemo(() => new Map(templates.map((template) => [template.id, template])), [templates]);
+  const statusOf = (coupon: CouponInstance) => {
+    if (coupon.status === 'USED') return '已使用';
+    if (coupon.status === 'VOID') return '已作废';
+    if (coupon.validUntil < today) return '已过期';
+    if (coupon.validFrom > today) return '未生效';
+    const template = templateMap.get(coupon.templateId);
+    if (!template?.active || template.deletedAt) return '已停用';
+    return '可使用';
+  };
+  const available = rows.filter((coupon) => statusOf(coupon) === '可使用');
+  const visible = filter === 'AVAILABLE' ? available : rows;
+  return <div className="patient-coupon-wrap">
+    <div className="patient-coupon-toolbar">
+      <div className="tabs" role="tablist" aria-label="患者券包筛选">
+        <button type="button" role="tab" aria-selected={filter === 'AVAILABLE'} className={`tab${filter === 'AVAILABLE' ? ' active' : ''}`} onClick={() => onFilterChange('AVAILABLE')}>有效期内 {available.length}</button>
+        <button type="button" role="tab" aria-selected={filter === 'ALL'} className={`tab${filter === 'ALL' ? ' active' : ''}`} onClick={() => onFilterChange('ALL')}>全部记录 {rows.length}</button>
+      </div>
+      <Button size="sm" variant="primary" icon={<ReceiptText size={13} />} onClick={() => onCharge()}>去收费使用</Button>
+    </div>
+    {visible.length ? <div className="coupon-patient-grid">{visible.map((coupon) => {
+      const status = statusOf(coupon);
+      const tone = status === '可使用' ? 'green' : status === '未生效' ? 'blue' : status === '已使用' ? 'blue' : 'gray';
+      return <div className={`patient-coupon-card status-${status}`} key={coupon.id}>
+        <div><strong>{coupon.templateName}</strong><Badge tone={tone}>{status}</Badge></div>
+        <b>{coupon.rule.kind === 'CASH' ? `¥${formatMoneyFen(coupon.rule.amountFen ?? 0)}` : `${coupon.rule.discountPercent}%`}</b>
+        <span>{coupon.rule.minSpendFen ? `适用项目满 ¥${formatMoneyFen(coupon.rule.minSpendFen)} 可用` : '无门槛 · 按适用项目未收金额抵扣'}</span>
+        <small>{coupon.validFrom} 至 {coupon.validUntil}</small>
+        <small>{coupon.rule.scope.mode === 'ALL' ? '全部治疗项目' : coupon.rule.scope.mode === 'CATEGORIES' ? `分类：${coupon.rule.scope.categories?.join('、')}` : `指定 ${coupon.rule.scope.treatmentItemIds?.length ?? coupon.rule.scope.items?.length ?? 0} 个项目`}</small>
+        <small>{coupon.issuanceReason || ({ MANUAL: '手动发放', PLAN: '会员套餐赠送', BIRTHDAY: '生日关怀', CUMULATIVE: '累计达标', SYSTEM: '系统发放' }[coupon.sourceType])}</small>
+        {status === '可使用' && <button type="button" className="patient-coupon-use" onClick={() => onCharge(coupon.id)}>去收费核对适用性 <ArrowRight size={12} /></button>}
+        {coupon.usedAt && <small>核销：{coupon.usedAt.replace('T', ' ').slice(0, 16)}</small>}
+        {coupon.voidReason && <small>{coupon.voidReason}</small>}
+      </div>;
+    })}</div> : <EmptyState
+      compact
+      title={rows.length ? '没有有效期内的优惠券' : '暂无优惠券'}
+      description={rows.length ? '可切换到“全部记录”查看已使用、未生效、已停用或已过期的券；账单是否可用以收费页校验为准。' : '可在设置 → 会员管理 → 优惠券与自动发放中发放，或通过会员套餐开卡赠送。'}
+      action={rows.length ? <Button size="sm" onClick={() => onFilterChange('ALL')}>查看全部记录</Button> : <Button size="sm" onClick={onViewBills}>先查看待收账单</Button>}
+    />}
+    <div className="patient-coupon-footnote">收费时每批次最多使用一张；选券后，所勾选项目需按券后金额一次结清。冲正会保留原记录，有效券恢复，已过期券不恢复。</div>
+  </div>;
 }
 
 export function MemberRulesButton({ onSaved }: { onSaved?: (settings: MemberSettings) => void }) {

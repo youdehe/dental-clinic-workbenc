@@ -812,7 +812,7 @@ export async function clearBusinessDataForLegacyImport(): Promise<void> {
     'patients', 'encounters', 'oralExams', 'exams', 'examVersions', 'teeth', 'sites',
     'assets', 'reports', 'reportVersions', 'followUps', 'inventoryItems', 'inventoryMovements',
     'inventoryBatches', 'labOrders', 'labProgressEvents', 'financeTransactions', 'receivables',
-    'memberships', 'memberAccounts', 'memberLedger', 'memberSettlements', 'consultations', 'fileBlobs', 'outbox',
+    'memberships', 'memberAccounts', 'memberLedger', 'memberSettlements', 'couponInstances', 'couponGrantRuns', 'taxPeriodInputs', 'consultations', 'disinfectionCycles', 'disinfectionMonitoring', 'disinfectionReports', 'disinfectionPacks', 'disinfectionUsages', 'disinfectionImports', 'fileBlobs', 'outbox',
   ];
   await db.transaction('rw', db.tables, async () => {
     for (const table of tables) {

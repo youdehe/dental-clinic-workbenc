@@ -1,5 +1,6 @@
-import type { LabFactory, LabFactoryPrice, LabOrder, LabOrderItem } from '@/domain/types';
+import type { LabFactory, LabFactoryPrice, LabOrder, LabOrderItem, LabProject } from '@/domain/types';
 import { labOrderItems } from '@/domain/labOrder';
+import { createProjectMatcher, matchLabProject } from '@/domain/labProject';
 
 export interface LabCostLine {
   order: LabOrder;
@@ -23,6 +24,7 @@ export interface LabCostSummary {
   unmatchedItemCount: number;
   byFactory: Array<{ label: string; costFen: number; orderCount: number }>;
   byProduct: Array<{ label: string; costFen: number; orderCount: number }>;
+  projectCoverage: { total: number; linked: number };
 }
 
 /** 成本归属月份：以加工单发出日期为准，尚未发出的草稿不计入。 */
@@ -39,9 +41,17 @@ export function buildLabCostSummary(
   factories: LabFactory[],
   prices: LabFactoryPrice[],
   month: string,
+  projects: LabProject[] = [],
 ): LabCostSummary {
   const factoryByName = new Map(factories.map((factory) => [normalize(factory.name), factory]));
-  const priceMap = new Map(prices.filter((price) => price.active).map((price) => [`${price.factoryId}|${normalize(price.itemName)}`, price]));
+  const activePrices = prices.filter((price) => price.active);
+  const priceMap = new Map(activePrices.map((price) => [`${price.factoryId}|${normalize(price.itemName)}`, price]));
+  const projectPrices = new Map<string, LabFactoryPrice[]>();
+  for (const price of activePrices.filter((item) => item.projectId)) {
+    const key = `${price.factoryId}|${price.projectId}`;
+    projectPrices.set(key, [...(projectPrices.get(key) ?? []), price]);
+  }
+  const matcher = createProjectMatcher(projects);
   const lines: LabCostLine[] = [];
 
   for (const order of orders) {
@@ -49,7 +59,10 @@ export function buildLabCostSummary(
     if (costMonthOf(order) !== month) continue;
     const factory = factoryByName.get(normalize(order.labName));
     for (const item of labOrderItems(order)) {
-      const price = factory ? priceMap.get(`${factory.id}|${normalize(item.itemName)}`) : undefined;
+      const project = matchLabProject(matcher, item.itemName, item.projectId);
+      const exactPrice = factory ? priceMap.get(`${factory.id}|${normalize(item.itemName)}`) : undefined;
+      const candidates = factory && project ? projectPrices.get(`${factory.id}|${project.id}`) : undefined;
+      const price = exactPrice ?? (candidates?.length === 1 ? candidates[0] : undefined);
       if (!price) {
         lines.push({ order, item, factoryId: factory?.id, factoryName: order.labName, priced: false, costFen: 0 });
         continue;
@@ -80,6 +93,7 @@ export function buildLabCostSummary(
       .sort((a, b) => b.costFen - a.costFen);
   };
 
+  const pricedLines = lines.filter((line) => line.priced);
   return {
     month,
     lines,
@@ -90,7 +104,14 @@ export function buildLabCostSummary(
     pricedItemCount: priced.length,
     unmatchedItemCount: lines.length - priced.length,
     byFactory: sumBy((line) => line.factoryName),
-    byProduct: sumBy((line) => line.item.itemName),
+    byProduct: sumBy((line) => {
+      const project = matchLabProject(matcher, line.item.itemName, line.item.projectId);
+      return project?.name ?? line.item.itemName;
+    }),
+    projectCoverage: {
+      total: pricedLines.length,
+      linked: pricedLines.filter((line) => matchLabProject(matcher, line.item.itemName, line.item.projectId)).length,
+    },
   };
 }
 
@@ -100,9 +121,10 @@ export function buildLabCostTrend(
   factories: LabFactory[],
   prices: LabFactoryPrice[],
   months: string[],
+  projects: LabProject[] = [],
 ): Array<{ month: string; costFen: number; orderCount: number }> {
   return months.map((month) => {
-    const summary = buildLabCostSummary(orders, factories, prices, month);
+    const summary = buildLabCostSummary(orders, factories, prices, month, projects);
     return { month, costFen: summary.totalFen, orderCount: summary.orderCount };
   });
 }

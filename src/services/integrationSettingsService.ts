@@ -3,7 +3,7 @@ import { recordAudit } from './audit';
 
 export const INTEGRATION_SETTINGS_META_KEY = 'integration.settings.v1';
 
-export type IntegrationProviderId = 'SHINING3D' | 'DEEPCARE' | 'GENERIC';
+export type IntegrationProviderId = 'FUSSEN' | 'LOCAL_IMAGING' | 'SHINING3D' | 'DEEPCARE' | 'DISINFECTION_DEVICE' | 'GENERIC';
 
 export interface IntegrationProviderConfig {
   endpoint: string;
@@ -23,8 +23,11 @@ export const EMPTY_INTEGRATION_PROVIDER_CONFIG: IntegrationProviderConfig = {
 
 export function emptyIntegrationSettings(): IntegrationSettings {
   return {
+    FUSSEN: { ...EMPTY_INTEGRATION_PROVIDER_CONFIG },
+    LOCAL_IMAGING: { ...EMPTY_INTEGRATION_PROVIDER_CONFIG },
     SHINING3D: { ...EMPTY_INTEGRATION_PROVIDER_CONFIG },
     DEEPCARE: { ...EMPTY_INTEGRATION_PROVIDER_CONFIG },
+    DISINFECTION_DEVICE: { ...EMPTY_INTEGRATION_PROVIDER_CONFIG },
     GENERIC: { ...EMPTY_INTEGRATION_PROVIDER_CONFIG },
   };
 }

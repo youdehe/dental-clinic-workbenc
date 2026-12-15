@@ -1,12 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Factory, MapPin, Pencil, Phone, Plus, Power, ReceiptText, Search, UserRound } from 'lucide-react';
+import { Factory, FileSpreadsheet, ImagePlus, MapPin, Pencil, Phone, Plus, Power, ReceiptText, ScanText, Search, Trash2, UserRound } from 'lucide-react';
 import { db } from '@/data/db';
 import type { LabFactory, LabFactoryPrice } from '@/domain/types';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
 import { useSession } from '@/services/session';
 import { saveLabFactory, setLabFactoryActive } from '@/services/labFactoryService';
-import { deleteLabFactoryPrice, importLabFactoryPrices, parsePriceImport, saveLabFactoryPrice } from '@/services/labPriceService';
+import { deleteLabFactoryPrice, importLabFactoryPrices, saveLabFactoryPrice } from '@/services/labPriceService';
+import {
+  parseLabPriceText, priceRowsToParsed, readLabPriceWorkbook, validatePriceImportRows,
+  type LabPriceImportRow,
+} from '@/services/labPriceImportService';
+import { recognizeLabPriceImage } from '@/services/labPriceVisionService';
+import { createProjectMatcher, matchLabProject } from '@/domain/labProject';
 import { formatMoneyFen, parseAmountToFen } from '@/services/financeService';
 import { formatDate } from '@/services/id';
 
@@ -112,7 +118,7 @@ export function LabFactoriesPage() {
                   <tr key={factory.id} className={factory.active ? '' : 'row-inactive'}>
                     <td>
                       <strong className="lab-factory-name">{factory.name}</strong>
-                      <div className="cell-secondary">建档 {formatDate(factory.createdAt)}</div>
+                      <div className="cell-secondary lab-order-created"><time className="lab-date-text" dateTime={factory.createdAt} title={formatDate(factory.createdAt, true)}>{formatDate(factory.createdAt)}</time> 建档</div>
                     </td>
                     <td>{factory.contactName || '未填写'}</td>
                     <td>{factory.phone || '未填写'}</td>
@@ -154,6 +160,9 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
     () => factory ? db.labFactoryPrices.where('factoryId').equals(factory.id).toArray() : [],
     [factory?.id], [],
   ) ?? [];
+  const projects = useLiveQuery(() => db.labProjects.toArray(), [], []) ?? [];
+  const projectMatcher = createProjectMatcher(projects);
+  const [projectId, setProjectId] = useState('');
   const [itemName, setItemName] = useState('');
   const [priceYuan, setPriceYuan] = useState('');
   const [unit, setUnit] = useState('颗');
@@ -162,17 +171,32 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [importText, setImportText] = useState('');
+  const [importRows, setImportRows] = useState<LabPriceImportRow[]>([]);
+  const [importSourceName, setImportSourceName] = useState('');
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
+  const [recognizingImage, setRecognizingImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<LabFactoryPrice | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const resetForm = () => { setItemName(''); setPriceYuan(''); setUnit('颗'); setNote(''); setEditingId(null); setError(''); };
+  const resetForm = () => { setProjectId(''); setItemName(''); setPriceYuan(''); setUnit('颗'); setNote(''); setEditingId(null); setError(''); };
 
-  useEffect(() => { resetForm(); setImportText(''); setImportErrors([]); }, [factory?.id]);
+  useEffect(() => {
+    resetForm();
+    setImportText('');
+    setImportRows([]);
+    setImportSourceName('');
+    setImportErrors([]);
+    setReadingFile(false);
+    setRecognizingImage(false);
+  }, [factory?.id]);
 
   const startEdit = (price: LabFactoryPrice) => {
     setEditingId(price.id);
+    setProjectId(price.projectId ?? '');
     setItemName(price.itemName);
     setPriceYuan((price.unitPriceFen / 100).toFixed(2));
     setUnit(price.unit);
@@ -187,7 +211,7 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
     if (amountFen === null) { setError('单价需为大于 0、最多两位小数的金额（元）。'); return; }
     setSaving(true); setError('');
     try {
-      await saveLabFactoryPrice({ id: editingId ?? undefined, factoryId: factory.id, itemName, unitPriceFen: amountFen, unit, note, active: true }, currentUser.id);
+      await saveLabFactoryPrice({ id: editingId ?? undefined, factoryId: factory.id, projectId: projectId || null, itemName, unitPriceFen: amountFen, unit, note, active: true }, currentUser.id);
       toast(editingId ? '价目已更新' : '价目已添加');
       resetForm();
     } catch (submitError) {
@@ -195,18 +219,92 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
     } finally { setSaving(false); }
   };
 
+  const showImportRows = (rows: LabPriceImportRow[], sourceName: string) => {
+    const matchedRows = rows.map((row) => ({ ...row, projectId: matchLabProject(projectMatcher, row.itemName)?.id }));
+    setImportRows(validatePriceImportRows(matchedRows));
+    setImportSourceName(sourceName);
+    setImportErrors([]);
+  };
+
+  const readFile = async (file: File) => {
+    setReadingFile(true);
+    setImportErrors([]);
+    try {
+      const result = await readLabPriceWorkbook(file);
+      showImportRows(result.rows, `${file.name} · ${result.sheetName}`);
+      toast(`已读取 ${result.rows.length} 行，请核对后导入`);
+    } catch (readError) {
+      setImportRows([]);
+      setImportSourceName('');
+      setImportErrors([readError instanceof Error ? readError.message : '文件读取失败']);
+    } finally { setReadingFile(false); }
+  };
+
+  const recognizeImage = async (file: File) => {
+    if (!currentUser) return;
+    setRecognizingImage(true);
+    setImportErrors([]);
+    try {
+      const rows = await recognizeLabPriceImage(file, currentUser.id);
+      showImportRows(rows, file.name);
+      toast(`AI 识别出 ${rows.length} 行，请逐项核对后导入`);
+    } catch (recognitionError) {
+      setImportRows([]);
+      setImportSourceName('');
+      setImportErrors([recognitionError instanceof Error ? recognitionError.message : '图片识别失败']);
+    } finally { setRecognizingImage(false); }
+  };
+
+  const previewText = () => {
+    try {
+      const rows = parseLabPriceText(importText);
+      if (!rows.length) {
+        setImportRows([]);
+        setImportErrors(['没有识别到价格行。每行格式：产品名,单价(元),单位,备注（备注可省略）。']);
+        return;
+      }
+      showImportRows(rows, '粘贴的价格文本');
+    } catch (parseError) {
+      setImportErrors([parseError instanceof Error ? parseError.message : '文本解析失败']);
+    }
+  };
+
+  const updateImportRow = (key: string, field: keyof Pick<LabPriceImportRow, 'itemName' | 'priceYuan' | 'unit' | 'note' | 'projectId'>, value: string) => {
+    setImportRows((rows) => validatePriceImportRows(rows.map((row) => row.key === key ? {
+      ...row,
+      [field]: value,
+      // 改名后重新匹配，避免把旧项目 ID 带到另一个产品；用户仍可手动指定。
+      ...(field === 'itemName' ? { projectId: matchLabProject(projectMatcher, value)?.id ?? '' } : {}),
+      warning: undefined,
+    } : row)));
+  };
+
+  const removeImportRow = (key: string) => {
+    setImportRows((rows) => validatePriceImportRows(rows.filter((row) => row.key !== key)));
+  };
+
   const runImport = async () => {
     if (!factory || !currentUser) return;
-    const parsed = parsePriceImport(importText);
-    setImportErrors(parsed.errors);
-    if (!parsed.rows.length) { if (!parsed.errors.length) setImportErrors(['没有识别到有效价格行。']); return; }
+    const validated = validatePriceImportRows(importRows);
+    setImportRows(validated);
+    if (!validated.length) { setImportErrors(['清单为空，请先读取文件、识别图片或粘贴价格。']); return; }
+    const invalidCount = validated.filter((row) => row.issue).length;
+    if (invalidCount) {
+      setImportErrors([`还有 ${invalidCount} 行需要核对。请修正或删除标红行后再导入，本次不会写入任何数据。`]);
+      return;
+    }
     setImporting(true);
+    setImportErrors([]);
     try {
-      const result = await importLabFactoryPrices(factory.id, parsed.rows, currentUser.id);
-      toast(`导入完成：新增 ${result.created} 条，更新 ${result.updated} 条`);
+      const result = await importLabFactoryPrices(factory.id, priceRowsToParsed(validated), currentUser.id, {
+        source: importSourceName || '价格表导入',
+      });
+      toast(`导入完成：新增 ${result.created} 条，更新 ${result.updated} 条${result.projectsCreated ? `，自动建档 ${result.projectsCreated} 个新项目` : ''}`);
       setImportText('');
+      setImportRows([]);
+      setImportSourceName('');
     } catch (importError) {
-      setImportErrors([importError instanceof Error ? importError.message : '导入失败']);
+      setImportErrors([importError instanceof Error ? importError.message : '导入失败，整批未写入']);
     } finally { setImporting(false); }
   };
 
@@ -228,13 +326,32 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
       onClose={onClose}
       title={factory ? `${factory.name} · 价目表` : '加工厂价目'}
       description="价目用于按月估算加工成本：加工单发出后，按「产品名称 + 数量 × 单价」计入成本。同一产品重复导入时更新单价。"
-      width={760}
+      width={920}
       footer={<Button onClick={onClose}>关闭</Button>}
     >
       {factory && <div className="lab-price-panel">
         <section className="lab-price-form">
-          <Field label="产品名称" required>
-            <input className="input" value={itemName} onChange={(event) => setItemName(event.target.value)} placeholder="如：烤瓷牙" />
+          <Field label="所属加工项目" hint="未选择时按产品名自动匹配">
+            <select className="select" value={projectId} onChange={(event) => {
+              const nextId = event.target.value;
+              setProjectId(nextId);
+              const project = projects.find((item) => item.id === nextId);
+              if (project) {
+                if (!itemName.trim()) setItemName(project.name);
+                if (!editingId) setUnit(project.defaultUnit);
+              }
+            }}>
+              <option value="">自动匹配 / 新项目</option>
+              {projects.filter((project) => project.active || project.id === projectId).map((project) => <option key={project.id} value={project.id}>{project.name}{project.reviewStatus === 'PENDING' ? '（待完善）' : ''}</option>)}
+            </select>
+          </Field>
+          <Field label="报价产品名称" required>
+            <input className="input" value={itemName} onChange={(event) => {
+              const value = event.target.value;
+              setItemName(value);
+              const matched = matchLabProject(projectMatcher, value);
+              setProjectId(matched?.id ?? '');
+            }} placeholder="工厂报价单上的名称，如：爱尔创" />
           </Field>
           <Field label="单价（元）" required>
             <input className="input" inputMode="decimal" value={priceYuan} onChange={(event) => setPriceYuan(event.target.value)} placeholder="如：300" />
@@ -256,9 +373,10 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
 
         <div className="table-wrap">
           <table className="data-table lab-price-table">
-            <thead><tr><th>产品</th><th>单价</th><th>单位</th><th>备注</th><th>操作</th></tr></thead>
+            <thead><tr><th>报价产品</th><th>所属项目</th><th>单价</th><th>单位</th><th>备注</th><th>操作</th></tr></thead>
             <tbody>{prices.map((price) => <tr key={price.id}>
               <td><strong>{price.itemName}</strong></td>
+              <td className="cell-secondary">{projects.find((project) => project.id === price.projectId)?.name ?? '按名称匹配'}</td>
               <td>{formatMoneyFen(price.unitPriceFen)} 元</td>
               <td>{price.unit}</td>
               <td className="cell-secondary">{price.note || '—'}</td>
@@ -274,17 +392,61 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
         <section className="lab-price-import">
           <div className="lab-price-import-head">
             <strong>批量导入价格</strong>
-            <span>每行一条：产品名,单价(元),单位。示例：烤瓷牙,300,颗</span>
+            <span>支持 Excel / CSV、价格表图片或粘贴文本；识别后先校对，确认才写入。同名产品更新单价，其余新增。</span>
           </div>
+          <div className="lab-price-import-actions">
+            <Button size="sm" icon={<FileSpreadsheet size={14} />} loading={readingFile} disabled={recognizingImage || importing} onClick={() => fileInputRef.current?.click()}>选择表格文件</Button>
+            <Button size="sm" icon={<ImagePlus size={14} />} loading={recognizingImage} disabled={readingFile || importing} onClick={() => imageInputRef.current?.click()}>选择图片并 AI 识别</Button>
+            <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="native-file-input" aria-label="选择工厂价格表文件" onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void readFile(file);
+            }} />
+            <input ref={imageInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="native-file-input" aria-label="选择工厂价格表图片" onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void recognizeImage(file);
+            }} />
+            <span>表格 ≤20MB；图片 ≤15MB，需使用支持视觉的 AI 模型</span>
+          </div>
+          <div className="lab-price-ai-tip"><ScanText size={13} /><span>图片仅用于本次识别，不会保存为附件；请核对小数、单位和多规格价格。AI 未确认的价格会留空，不会猜测。</span></div>
+          <div className="lab-price-paste-head"><span>或粘贴文本</span><Button size="sm" variant="link" disabled={!importText.trim() || readingFile || recognizingImage || importing} onClick={previewText}>生成导入预览</Button></div>
           <textarea
             className="input lab-price-textarea"
-            rows={4}
+            rows={3}
             value={importText}
             onChange={(event) => { setImportText(event.target.value); if (importErrors.length) setImportErrors([]); }}
-            placeholder={'烤瓷牙,300,颗\n氧化锆全瓷冠,800,颗\n隐形保持器,150,副'}
+            placeholder={'烤瓷牙,300,颗\n氧化锆全瓷冠,800,颗,氧化锆\n隐形保持器,150,副'}
           />
           {importErrors.length > 0 && <ul className="lab-price-errors">{importErrors.map((item) => <li key={item}>{item}</li>)}</ul>}
-          <Button size="sm" loading={importing} onClick={() => void runImport()} disabled={!importText.trim()}>导入价目</Button>
+
+          {importRows.length > 0 && <div className="lab-price-import-preview">
+            <div className="lab-price-preview-head">
+              <div><strong>导入预览 · {importRows.length} 行</strong><span title={importSourceName}>{importSourceName}</span></div>
+              <Button size="sm" variant="link" onClick={() => { setImportRows([]); setImportSourceName(''); setImportErrors([]); }}>清空清单</Button>
+            </div>
+            <div className="table-wrap lab-price-import-table-wrap">
+              <table className="data-table lab-price-import-table">
+                <thead><tr><th>来源</th><th>报价产品名称</th><th>所属项目</th><th>单价（元）</th><th>单位</th><th>备注</th><th>操作</th></tr></thead>
+                <tbody>{importRows.map((row, index) => <tr key={row.key} className={row.issue ? 'has-error' : row.warning ? 'has-warning' : undefined}>
+                  <td className="lab-price-source-row">{row.sourceRow > 0 ? `第 ${row.sourceRow} 行` : `第 ${index + 1} 项`}</td>
+                  <td><input className="input" value={row.itemName} aria-label={`第 ${index + 1} 行产品名称`} onChange={(event) => updateImportRow(row.key, 'itemName', event.target.value)} />{(row.issue || row.warning) && <span className={`lab-price-row-message${row.issue ? ' is-error' : ''}`}>{row.issue || row.warning}</span>}</td>
+                  <td><select className="select" value={row.projectId ?? ''} aria-label={`第 ${index + 1} 行所属项目`} onChange={(event) => updateImportRow(row.key, 'projectId', event.target.value)}>
+                    <option value="">自动建档</option>
+                    {projects.filter((project) => project.active || project.id === row.projectId).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                  </select></td>
+                  <td><input className="input" inputMode="decimal" value={row.priceYuan} aria-label={`第 ${index + 1} 行单价`} onChange={(event) => updateImportRow(row.key, 'priceYuan', event.target.value)} /></td>
+                  <td><input className="input" value={row.unit} aria-label={`第 ${index + 1} 行单位`} onChange={(event) => updateImportRow(row.key, 'unit', event.target.value)} /></td>
+                  <td><input className="input" value={row.note} aria-label={`第 ${index + 1} 行备注`} onChange={(event) => updateImportRow(row.key, 'note', event.target.value)} /></td>
+                  <td><Button size="sm" variant="link" icon={<Trash2 size={13} />} aria-label={`删除第 ${index + 1} 行`} onClick={() => removeImportRow(row.key)}>移除</Button></td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <div className="lab-price-preview-footer">
+              <span>确认后整批写入；任一行未修正时不会导入。</span>
+              <Button size="sm" variant="primary" loading={importing} onClick={() => void runImport()}>确认导入 {importRows.length} 行</Button>
+            </div>
+          </div>}
         </section>
       </div>}
     </Modal>

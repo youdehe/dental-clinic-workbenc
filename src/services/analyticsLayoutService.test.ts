@@ -39,9 +39,9 @@ describe('analyticsLayoutService', () => {
     ];
     const result = normalizeViewLayout('overview', saved);
     expect(result.slice(0, 3).map((row) => pick(row))).toEqual(saved);
-    expect(result.slice(3).map((row) => row.id)).toEqual(['appointment-insight', 'overview-finance-trend', 'overview-visit-trend']);
+    expect(result.slice(3).map((row) => row.id)).toEqual(['management-diagnostics', 'appointment-insight', 'overview-finance-trend', 'overview-visit-trend']);
     expect(result.find((row) => row.id === 'inventory-insight')?.visible).toBe(false);
-    expect(defaults).toHaveLength(6);
+    expect(defaults).toHaveLength(7);
   });
 
   it('过滤未知、重复和越界坐标，并限制模块最小尺寸', () => {
@@ -62,7 +62,7 @@ describe('analyticsLayoutService', () => {
   });
 
   it('合并拖动后的整组栅格坐标，同时保留显隐状态', () => {
-    const layout = createDefaultViewLayout('overview').map((row, index) => index === 2 ? { ...row, visible: false } : row);
+    const layout = createDefaultViewLayout('overview').map((row) => row.id === 'lab-insight' ? { ...row, visible: false } : row);
     const grid = toGridLayout(layout).map((row, index) => index === 0 ? { ...row, x: 4, y: 30, w: 8, h: 9 } : row);
     const merged = mergeGridLayout(layout, grid);
     expect(merged[0]).toMatchObject({ x: 4, y: 30, w: 8, h: 9 });

@@ -189,6 +189,7 @@ export async function saveLabOrder(input: LabOrderInput, actorId: string): Promi
     });
     return {
       id,
+      projectId: item.projectId,
       category: item.category || input.category || '其他加工',
       itemName,
       toothCodes: optional(item.toothCodes),
@@ -241,6 +242,7 @@ export async function saveLabOrder(input: LabOrderInput, actorId: string): Promi
       labName,
       labContact: optional(input.labContact),
       items,
+      projectId: primaryItem.projectId,
       category: primaryItem.category,
       itemName: primaryItem.itemName,
       toothCodes: primaryItem.toothCodes,

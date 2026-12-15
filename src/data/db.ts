@@ -15,6 +15,7 @@ import type {
   LabProgressEvent,
   LabFactory,
   LabFactoryPrice,
+  LabProject,
   Patient,
   PatientTag,
   PeriodontalExam,
@@ -37,16 +38,27 @@ import type {
   ChargeMethod,
   DoctorSchedule,
   Receivable,
+  ReceivableSubmission,
   Membership,
   MemberAccount,
   MemberLedgerEntry,
   MemberSettlement,
   MemberSettings,
   MemberPlan,
+  CouponTemplate,
+  CouponInstance,
+  CouponGrantRule,
+  CouponGrantRun,
   OralExam,
   OnlinePlatformProfile,
   OnlineWorkItem,
 } from '@/domain/types';
+import type {
+  DisinfectionCycle, DisinfectionDevice, DisinfectionImport, DisinfectionMonitoring,
+  DisinfectionPack, DisinfectionReport, DisinfectionUsage,
+} from '@/domain/disinfection';
+import type { RoutineTask, RoutineTaskTemplate, RoutineTraining } from '@/domain/routine';
+import type { TaxPeriodInput, TaxPolicy, TaxProfile } from '@/domain/taxAnalysis';
 
 export interface FileBlob {
   id: string;
@@ -76,15 +88,34 @@ export class ClinicDatabase extends Dexie {
   inventoryMovements!: EntityTable<InventoryMovement, 'id'>;
   inventoryBatches!: EntityTable<InventoryBatch, 'id'>;
   receivables!: EntityTable<Receivable, 'id'>;
+  receivableSubmissions!: EntityTable<ReceivableSubmission, 'id'>;
   memberships!: EntityTable<Membership, 'id'>;
   memberAccounts!: EntityTable<MemberAccount, 'id'>;
   memberLedger!: EntityTable<MemberLedgerEntry, 'id'>;
   memberSettlements!: EntityTable<MemberSettlement, 'id'>;
   memberSettings!: EntityTable<MemberSettings, 'id'>;
   memberPlans!: EntityTable<MemberPlan, 'id'>;
+  couponTemplates!: EntityTable<CouponTemplate, 'id'>;
+  couponInstances!: EntityTable<CouponInstance, 'id'>;
+  couponGrantRules!: EntityTable<CouponGrantRule, 'id'>;
+  couponGrantRuns!: EntityTable<CouponGrantRun, 'id'>;
   onlinePlatformProfiles!: EntityTable<OnlinePlatformProfile, 'id'>;
   onlineWorkItems!: EntityTable<OnlineWorkItem, 'id'>;
+  taxProfiles!: EntityTable<TaxProfile, 'id'>;
+  taxPeriodInputs!: EntityTable<TaxPeriodInput, 'id'>;
+  taxPolicies!: EntityTable<TaxPolicy, 'id'>;
+  routineTaskTemplates!: EntityTable<RoutineTaskTemplate, 'id'>;
+  routineTasks!: EntityTable<RoutineTask, 'id'>;
+  routineTrainings!: EntityTable<RoutineTraining, 'id'>;
+  disinfectionDevices!: EntityTable<DisinfectionDevice, 'id'>;
+  disinfectionCycles!: EntityTable<DisinfectionCycle, 'id'>;
+  disinfectionMonitoring!: EntityTable<DisinfectionMonitoring, 'id'>;
+  disinfectionReports!: EntityTable<DisinfectionReport, 'id'>;
+  disinfectionPacks!: EntityTable<DisinfectionPack, 'id'>;
+  disinfectionUsages!: EntityTable<DisinfectionUsage, 'id'>;
+  disinfectionImports!: EntityTable<DisinfectionImport, 'id'>;
   labOrders!: EntityTable<LabOrder, 'id'>;
+  labProjects!: EntityTable<LabProject, 'id'>;
   labFactoryPrices!: EntityTable<LabFactoryPrice, 'id'>;
   labProgressEvents!: EntityTable<LabProgressEvent, 'id'>;
   labFactories!: EntityTable<LabFactory, 'id'>;
@@ -224,6 +255,54 @@ export class ClinicDatabase extends Dexie {
     this.version(20).stores({
       onlinePlatformProfiles: 'id, platform, updatedAt, [platform+updatedAt], [tenantId+clinicId]',
       onlineWorkItems: 'id, platform, kind, status, dueDate, createdAt, [platform+status], [tenantId+clinicId]',
+    });
+    // v21：技耗分离的来源行、费用性质和收费出库追溯；不回填历史应收明细。
+    this.version(21).stores({
+      treatmentItems: 'id, code, name, category, active, updatedAt, priceBookVersion, sourceRow, kind, reviewStatus, [tenantId+clinicId]',
+      inventoryMovements: 'id, itemId, type, operatorId, occurredAt, createdAt, receivableId, receivableItemId, [itemId+occurredAt]',
+      receivables: 'id, billNo, patientId, encounterId, dentistId, issuedAt, dueDate, status, [tenantId+clinicId]',
+    });
+    // v22：优惠券模板、患者券包、自动发放规则及幂等执行记录；不预置或补发历史券。
+    this.version(22).stores({
+      couponTemplates: 'id, name, kind, active, updatedAt, [tenantId+clinicId]',
+      couponInstances: 'id, templateId, patientId, status, validUntil, sourceType, membershipId, idempotencyKey, [patientId+status], [sourceRuleId+patientId], [tenantId+clinicId]',
+      couponGrantRules: 'id, name, trigger, enabled, templateId, updatedAt, [tenantId+clinicId]',
+      couponGrantRuns: 'id, ruleId, patientId, periodKey, status, idempotencyKey, evaluatedAt, [ruleId+patientId+periodKey], [tenantId+clinicId]',
+      memberships: 'id, patientId, status, startDate, endDate, isRenewal, requestKey, [tenantId+clinicId]',
+    });
+    // v23：收费提交幂等记录；只新增表，不修改历史应收或库存流水。
+    this.version(23).stores({
+      receivableSubmissions: 'id, patientId, encounterId, receivableId, createdAt, [tenantId+clinicId]',
+    });
+    // v24：加工项目主数据；只新增表，价目和加工单的 projectId 为可选字段，不回填、不改写历史单据。
+    this.version(24).stores({
+      labProjects: 'id, name, category, active, sortOrder, reviewStatus, [tenantId+clinicId]',
+      labFactoryPrices: 'id, factoryId, projectId, itemName, active, [factoryId+itemName]',
+    });
+    // v25：独立财税档案、所属期申报口径输入与可追溯政策库；不改动既有收退款和应收数据。
+    this.version(25).stores({
+      taxProfiles: 'id, updatedAt, [tenantId+clinicId]',
+      taxPeriodInputs: 'id, year, periodType, periodKey, updatedAt, [year+periodType], [tenantId+clinicId]',
+      taxPolicies: 'id, category, documentNo, status, updatedAt, [tenantId+clinicId]',
+    });
+    // v26：门诊例行工作、周期执行记录与员工培训档案；只新增表，不改动既有业务数据。
+    this.version(26).stores({
+      routineTaskTemplates: 'id, category, frequency, active, [tenantId+clinicId]',
+      routineTasks: 'id, templateId, dedupeKey, status, dueDate, periodKey, assigneeId, category, [status+dueDate], [tenantId+clinicId]',
+      routineTrainings: 'id, employeeId, status, plannedDate, completedDate, nextDueDate, [employeeId+status], [tenantId+clinicId]',
+    });
+    // v27：消毒设备、批次、监测结果与定期报告；只新增表，不预置或回填业务记录。
+    this.version(27).stores({
+      disinfectionDevices: 'id, code, name, type, active, nextMonitoringAt, [tenantId+clinicId]',
+      disinfectionCycles: 'id, cycleNo, deviceId, startedAt, result, releaseStatus, operatorId, [deviceId+startedAt], [tenantId+clinicId]',
+      disinfectionMonitoring: 'id, monitoringNo, deviceId, cycleId, sampledAt, type, result, [deviceId+sampledAt], [tenantId+clinicId]',
+      disinfectionReports: 'id, reportNo, periodFrom, periodTo, generatedBy, createdAt, [periodFrom+periodTo], [tenantId+clinicId]',
+    });
+    // v28：消毒凭证、外部设备导入、器械包及患者使用追溯；旧记录的可选字段保持兼容。
+    this.version(28).stores({
+      disinfectionPacks: 'id, packNo, cycleId, deviceId, status, packedAt, expiresAt, [cycleId+status], [tenantId+clinicId]',
+      disinfectionUsages: 'id, packId, cycleId, deviceId, patientId, encounterId, usedAt, status, [patientId+usedAt], [encounterId+usedAt], [packId+status], [tenantId+clinicId]',
+      disinfectionImports: 'id, fileName, sha256, adapterId, deviceId, status, importedById, createdAt, [adapterId+createdAt], [tenantId+clinicId]',
     });
   }
 }

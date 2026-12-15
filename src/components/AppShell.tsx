@@ -1,20 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BarChart3, Boxes, Building2, CalendarClock, CalendarDays, CalendarRange, ClipboardCheck,
-  ClipboardList, Database, Factory, FileCheck2, FileText, FolderOpen, Images, Layers, LayoutDashboard, ListChecks, Package, ReceiptText,
-  Search, Settings, ShieldCheck, UserCog, UsersRound, Tag, Trophy, ArrowUpRight,
-  WalletCards, Warehouse, Bell, CircleHelp, UserPlus, Minus, Plus, Smartphone, RefreshCw, AlertTriangle, CreditCard, Blocks, Globe2,
+  Activity, BarChart3, Boxes, Building2, CalendarCheck2, CalendarClock, CalendarDays, CalendarRange, ClipboardCheck,
+  ClipboardList, Database, Factory, FileCheck2, FileText, FolderOpen, Images, Layers, LayoutDashboard, ListChecks, Package, PackageCheck, ReceiptText,
+  Search, Settings, ShieldCheck, UserCog, UsersRound, Tag, Trophy, ArrowUpRight, ChevronDown, ChevronRight, ChartNoAxesCombined, ListTodo,
+  WalletCards, Warehouse, Bell, CircleHelp, UserPlus, Minus, Plus, Smartphone, RefreshCw, AlertTriangle, CreditCard, Blocks, Sparkles, Globe2, Thermometer,
+  PhoneCall, CheckCheck,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { CLINIC_ID, db } from '@/data/db';
+import { buildLabProgressNotices, filterUnreadLabNotices, formatFactoryPhone, labOrderTargetPath, nextReadStateAfterOpening, type LabNoticeReadState, type LabProgressNotice } from '@/services/labNotificationService';
 import { ROLE_LABELS, GENDER_LABELS } from '@/domain/labels';
 import { useSession } from '@/services/session';
 import { DEFAULT_EXPIRY_WARN_DAYS, daysToExpiry } from '@/services/inventoryService';
+import { routineTaskState } from '@/services/routineService';
+import { todayLocal } from '@/services/id';
 import { Button, useToast } from '@/components/ui';
 import { QuickRegistrationModal } from '@/components/QuickRegistrationModal';
 import type { Patient } from '@/domain/types';
 import { PatientFormModal } from '@/components/PatientFormModal';
+import { AiAssistant } from '@/components/AiAssistant';
 
 const UI_SCALE_MIN = 80;
 const UI_SCALE_MAX = 120;
@@ -36,6 +41,13 @@ function clampUiScale(scale: number) {
   return Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, rounded));
 }
 
+interface NavItem {
+  label: string;
+  path: string;
+  countKey?: string;
+  aliases?: string[];
+}
+
 interface NavGroup {
   id: string;
   label: string;
@@ -43,7 +55,9 @@ interface NavGroup {
   icon: React.ReactNode;
   basePath: string;
   aliases?: string[];
-  items: Array<{ label: string; path: string; countKey?: string; aliases?: string[] }>;
+  items: NavItem[];
+  /** 运营模块的三级菜单分组；其他模块保持原有扁平结构。 */
+  sections?: Array<{ id: string; label: string; icon: React.ReactNode; items: NavItem[] }>;
 }
 
 const GROUPS: NavGroup[] = [
@@ -54,12 +68,13 @@ const GROUPS: NavGroup[] = [
   },
   {
     id: 'patient', label: '患者与就诊', shortLabel: '患者', icon: <UsersRound size={20} />, basePath: '/patients',
-    aliases: ['/encounters', '/follow-ups', '/reports', '/members', '/assets', '/management/assets'],
+    aliases: ['/encounters', '/follow-ups', '/reports', '/members', '/assets'],
     items: [
       { label: '患者中心', path: '/patients' },
       { label: '会员中心', path: '/members' },
       { label: '就诊记录', path: '/encounters' },
-      { label: '影像管理', path: '/assets', aliases: ['/management/assets'] },
+      { label: '随访与提醒', path: '/follow-ups' },
+      { label: '影像管理', path: '/assets' },
       { label: '报告与沟通', path: '/reports' },
     ],
   },
@@ -69,7 +84,7 @@ const GROUPS: NavGroup[] = [
       { label: '技加工总览', path: '/lab' },
       { label: '加工厂档案', path: '/lab/factories' },
       { label: '加工任务统计', path: '/lab/tasks' },
-      { label: '加工成本分析', path: '/lab/costs' },
+      { label: '项目与成本', path: '/lab/resources', aliases: ['/lab/costs', '/lab/projects'] },
     ],
   },
   {
@@ -83,20 +98,46 @@ const GROUPS: NavGroup[] = [
     ],
   },
   {
-    id: 'analysis', label: '运营', shortLabel: '运营', icon: <BarChart3 size={20} />, basePath: '/analytics',
-    aliases: ['/metrics', '/finance', '/expenses', '/performance', '/online-ops', '/online-ops/douyin', '/online-ops/meituan', '/online-ops/amap'],
+    id: 'disinfection', label: '消毒供应', shortLabel: '消毒', icon: <ShieldCheck size={20} />, basePath: '/disinfection',
     items: [
-      { label: '运营概览', path: '/analytics' },
-      { label: '线上运营', path: '/online-ops', aliases: ['/online-ops/douyin', '/online-ops/meituan', '/online-ops/amap'] },
-      { label: '绩效', path: '/performance' },
-      { label: '财务分析', path: '/finance' },
-      { label: '运营支出', path: '/expenses' },
-      { label: '指标与口径', path: '/metrics' },
+      { label: '消毒总览', path: '/disinfection' },
+      { label: '消毒记录', path: '/disinfection/records' },
+      { label: '监测与设备', path: '/disinfection/monitoring' },
+      { label: '器械包追溯', path: '/disinfection/packs' },
+      { label: '定期报告', path: '/disinfection/reports' },
     ],
   },
   {
+    id: 'analysis', label: '运营', shortLabel: '运营', icon: <BarChart3 size={20} />, basePath: '/analytics',
+    aliases: ['/metrics', '/finance', '/expenses', '/performance', '/online-ops', '/online-ops/douyin', '/online-ops/meituan', '/online-ops/amap', '/routine'],
+    items: [],
+    sections: [
+      {
+        id: 'analysis-data', label: '经营数据运营', icon: <ChartNoAxesCombined size={15} />,
+        items: [
+          { label: '运营概览', path: '/analytics' },
+          { label: '绩效', path: '/performance' },
+          { label: '财务分析', path: '/finance' },
+          { label: '运营支出', path: '/expenses' },
+          { label: '指标与口径', path: '/metrics' },
+        ],
+      },
+      {
+        id: 'analysis-work', label: '经营事情', icon: <ListTodo size={15} />,
+        items: [
+          { label: '例行工作提醒', path: '/routine' },
+          { label: '线上运营', path: '/online-ops', aliases: ['/online-ops/douyin', '/online-ops/meituan', '/online-ops/amap'] },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'ai-theme', label: 'AI 助手', shortLabel: 'AI 助手', icon: <Sparkles size={20} />, basePath: '/ai-theme',
+    items: [],
+  },
+  {
     id: 'management', label: '设置', shortLabel: '设置', icon: <Settings size={20} />, basePath: '/management/clinic',
-    aliases: ['/management', '/management/hr', '/management/practice', '/management/records', '/management/tags', '/management/consents', '/management/integrations', '/management/data', '/management/assets', '/management/security', '/management/charge-items', '/management/members', '/data', '/audit', '/settings'],
+    aliases: ['/management', '/management/hr', '/management/practice', '/management/records', '/management/tags', '/management/consents', '/management/integrations', '/management/imaging-ai', '/management/data', '/management/assets', '/management/security', '/management/charge-items', '/management/members', '/data', '/audit', '/settings'],
     items: [
       { label: '诊所信息', path: '/management/clinic', aliases: ['/settings'] },
       { label: '人事管理', path: '/management/hr' },
@@ -104,6 +145,8 @@ const GROUPS: NavGroup[] = [
       { label: '收费项目', path: '/management/charge-items' },
       { label: '会员管理', path: '/management/members' },
       { label: '病历设置', path: '/management/records' },
+      { label: '影像管理', path: '/management/assets' },
+      { label: '影像 AI 分析', path: '/management/imaging-ai' },
       { label: '知情同意书', path: '/management/consents' },
       { label: '标签管理', path: '/management/tags' },
       { label: '模块与集成', path: '/management/integrations' },
@@ -113,14 +156,16 @@ const GROUPS: NavGroup[] = [
   },
 ];
 
-const PRIMARY_NAV: Array<{ id: string; label: string; icon: React.ReactNode; path?: string; match: string[]; badge?: string }> = [
+const PRIMARY_NAV: Array<{ id: string; label: string; icon: React.ReactNode; path?: string; match: string[]; badge?: string; adminOnly?: boolean }> = [
   { id: 'today', label: '工作台', icon: <LayoutDashboard size={18} />, path: '/today', match: ['/today'] },
   { id: 'schedule', label: '排班', icon: <CalendarClock size={18} />, path: '/schedule', match: ['/schedule'] },
   { id: 'appointments', label: '预约', icon: <CalendarRange size={18} />, path: '/appointments', match: ['/appointments'] },
   { id: 'patients', label: '患者', icon: <UsersRound size={18} />, path: '/patients', match: ['/patients', '/members', '/encounters', '/follow-ups', '/perio', '/assets', '/reports'] },
   { id: 'inventory', label: '库房', icon: <Package size={18} />, path: '/inventory', match: ['/inventory'], badge: 'inventory' },
-  { id: 'analytics', label: '运营', icon: <BarChart3 size={18} />, path: '/analytics', match: ['/analytics', '/metrics', '/finance', '/expenses', '/performance', '/online-ops'] },
+  { id: 'disinfection', label: '消毒', icon: <ShieldCheck size={18} />, path: '/disinfection', match: ['/disinfection'] },
+  { id: 'analytics', label: '运营', icon: <BarChart3 size={18} />, path: '/analytics', match: ['/analytics', '/metrics', '/finance', '/expenses', '/performance', '/online-ops', '/routine'] },
   { id: 'lab', label: '技加工', icon: <Factory size={18} />, path: '/lab', match: ['/lab'], badge: 'lab' },
+  { id: 'ai-theme', label: 'AI 助手', icon: <Sparkles size={18} />, path: '/ai-theme', match: ['/ai-theme'] },
   { id: 'management', label: '设置', icon: <Settings size={18} />, path: '/management/clinic', match: ['/management', '/settings', '/data', '/audit'] },
 ];
 
@@ -132,6 +177,7 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
   '/follow-ups': <CalendarDays size={15} />,
   '/assets': <Images size={15} />,
   '/management/assets': <Images size={15} />,
+  '/management/imaging-ai': <Sparkles size={15} />,
   '/reports': <FileText size={15} />,
   '/inventory/overview': <LayoutDashboard size={15} />,
   '/inventory/stock': <Boxes size={15} />,
@@ -140,11 +186,12 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
   '/lab': <Factory size={15} />,
   '/lab/factories': <Building2 size={15} />,
   '/lab/tasks': <ListChecks size={15} />,
-  '/lab/costs': <BarChart3 size={15} />,
+  '/lab/resources': <Boxes size={15} />,
   '/finance': <ReceiptText size={15} />,
   '/expenses': <ArrowUpRight size={15} />,
   '/performance': <Trophy size={15} />,
   '/online-ops': <Globe2 size={15} />,
+  '/routine': <ListTodo size={15} />,
   '/analytics': <WalletCards size={15} />,
   '/metrics': <BarChart3 size={15} />,
   '/data': <Database size={15} />,
@@ -156,10 +203,16 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
   '/management/charge-items': <ReceiptText size={15} />,
   '/management/members': <CreditCard size={15} />,
   '/inventory/materials': <Boxes size={15} />,
+  '/disinfection': <ShieldCheck size={15} />,
+  '/disinfection/records': <ClipboardCheck size={15} />,
+  '/disinfection/monitoring': <Thermometer size={15} />,
+  '/disinfection/packs': <PackageCheck size={15} />,
+  '/disinfection/reports': <FileCheck2 size={15} />,
   '/management/records': <FileText size={15} />,
   '/management/consents': <FileCheck2 size={15} />,
   '/management/tags': <Tag size={15} />,
   '/management/integrations': <Blocks size={15} />,
+  '/ai-theme': <Sparkles size={15} />,
   '/management/data': <Database size={15} />,
   '/management/security': <ShieldCheck size={15} />,
 };
@@ -167,7 +220,7 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { currentUser, users, setCurrentUserId } = useSession();
+  const { currentUser, users, setCurrentUserId, isAdmin } = useSession();
   const { toast } = useToast();
   const desktopApi = (window as unknown as { clinicDesktop?: DesktopBridge }).clinicDesktop;
   const [syncing, setSyncing] = useState(false);
@@ -187,6 +240,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pendingReports = useLiveQuery(() => db.reports.filter((r) => r.status === 'IN_REVIEW').count(), [], 0);
   const pendingAssets = useLiveQuery(() => db.assets.filter((a) => a.status === 'NEEDS_MATCH' && !a.deletedAt).count(), [], 0);
   const dueFollowUps = useLiveQuery(() => db.followUps.filter((f) => ['PENDING', 'OVERDUE'].includes(f.status)).count(), [], 0);
+  const routineTasksForAlerts = useLiveQuery(() => db.routineTasks.toArray(), [], []);
+  const routineToday = todayLocal();
+  const routineOverdueCount = routineTasksForAlerts.filter((task) => routineTaskState(task, routineToday) === 'OVERDUE').length;
+  const routineDueCount = routineTasksForAlerts.filter((task) => ['OVERDUE', 'DUE_SOON'].includes(routineTaskState(task, routineToday))).length;
   const lowStockCount = useLiveQuery(() => db.inventoryItems.filter((item) => item.active && item.stock <= item.lowStockThreshold).count(), [], 0);
   const inventoryItems = useLiveQuery(() => db.inventoryItems.filter((item) => item.active && !item.deletedAt).toArray(), [], []);
   const inventoryBatches = useLiveQuery(() => db.inventoryBatches.filter((batch) => batch.status === 'ACTIVE' && batch.quantity > 0).toArray(), [], []);
@@ -208,6 +265,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [inventoryItems, inventoryBatches]);
   const inventoryAlertCount = lowStockCount + inventoryExpiry.nearExpiry + inventoryExpiry.expired;
   const activeLabOrders = useLiveQuery(() => db.labOrders.filter((order) => ['DRAFT', 'SENT', 'IN_PRODUCTION', 'READY_FOR_TRY_IN'].includes(order.status)).count(), [], 0);
+  const labOrdersForAlerts = useLiveQuery(() => db.labOrders.toArray(), [], []) ?? [];
+  const labFactoriesForAlerts = useLiveQuery(() => db.labFactories.toArray(), [], []) ?? [];
+  const patientsForAlerts = useLiveQuery(() => db.patients.toArray(), [], []) ?? [];
+  const [labReadState, setLabReadState] = useState<LabNoticeReadState>({});
+  const [noticeToday, setNoticeToday] = useState(todayLocal());
+  const labReadStorageKey = `clinic.labNoticeRead.${currentUser?.id ?? 'anonymous'}`;
+  const labNotices = useMemo(
+    () => buildLabProgressNotices(labOrdersForAlerts, labFactoriesForAlerts, patientsForAlerts, noticeToday),
+    [labOrdersForAlerts, labFactoriesForAlerts, patientsForAlerts, noticeToday],
+  );
+  const unreadLabNotices = useMemo(() => filterUnreadLabNotices(labNotices, labReadState, noticeToday), [labNotices, labReadState, noticeToday]);
+  const unreadLabNoticeCount = unreadLabNotices.length;
+  const otherAlertCount = dueFollowUps + inventoryAlertCount + routineDueCount;
+  const totalAlertCount = otherAlertCount + unreadLabNoticeCount;
+
+  useEffect(() => {
+    const refreshNoticeDay = () => setNoticeToday(todayLocal());
+    const timer = window.setInterval(refreshNoticeDay, 60_000);
+    window.addEventListener('focus', refreshNoticeDay);
+    document.addEventListener('visibilitychange', refreshNoticeDay);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshNoticeDay);
+      document.removeEventListener('visibilitychange', refreshNoticeDay);
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(labReadStorageKey) ?? '{}') as LabNoticeReadState;
+      setLabReadState(saved && typeof saved === 'object' ? saved : {});
+    } catch { setLabReadState({}); }
+  }, [labReadStorageKey]);
+
+  const persistLabReadState = (next: LabNoticeReadState) => {
+    setLabReadState(next);
+    try { localStorage.setItem(labReadStorageKey, JSON.stringify(next)); } catch { /* 存储不可用时仅保留本次会话 */ }
+  };
+
+  const markAllLabNoticesRead = () => {
+    persistLabReadState(nextReadStateAfterOpening(labNotices, labReadState, noticeToday));
+  };
+
+  const openLabNotice = (notice: LabProgressNotice) => {
+    persistLabReadState(nextReadStateAfterOpening([notice], labReadState, noticeToday));
+    setAlertsOpen(false);
+    navigate(labOrderTargetPath(notice.orderId));
+  };
+
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
   const pathMatches = (prefix: string) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`);
   const activeGroup = GROUPS.find((group) => [group.basePath, ...(group.aliases ?? [])].some(pathMatches)) ?? GROUPS[0];
@@ -218,8 +324,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const patientSubnavItems = GROUPS.find((group) => group.id === 'patient')!.items;
   const subnavItems = activePrimary === 'patients'
     ? patientSubnavItems
-    : activeGroup.items;
-  const hasVerticalSubnav = ['analysis', 'management', 'lab', 'inventory'].includes(activeGroup.id) && subnavItems.length > 1;
+    : activeGroup.sections?.flatMap((section) => section.items) ?? activeGroup.items;
+  const hasVerticalSubnav = ['analysis', 'management', 'lab', 'inventory', 'disinfection'].includes(activeGroup.id) && subnavItems.length > 1;
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({ 'analysis-data': true, 'analysis-work': true });
+
+  useEffect(() => {
+    if (!activeGroup.sections) return;
+    const activeSection = activeGroup.sections.find((section) => section.items.some((item) => {
+      const paths = [item.path, ...(item.aliases ?? [])];
+      return paths.includes(location.pathname) || paths.some((path) => pathMatches(path));
+    }));
+    if (activeSection) {
+      setExpandedSections((previous) => previous[activeSection.id] === false
+        ? { ...previous, [activeSection.id]: true }
+        : previous);
+    }
+  }, [location.pathname, activeGroup]);
 
   useEffect(() => {
     setSearch('');
@@ -344,7 +464,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const countFor = (path: string) => {
     if (path === '/reports') return pendingReports;
-    if (path === '/assets') return pendingAssets;
+    if (path === '/assets' || path === '/management/assets') return pendingAssets;
     if (path === '/inventory/overview' || path === '/inventory/stock') return inventoryItems?.length ?? 0;
     if (path === '/inventory/batches') return inventoryBatches?.length ?? 0;
     if (path === '/inventory/movements') return inventoryMovementCount;
@@ -372,7 +492,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="brand-sub">CLINIC OS</div>
         </div>
         <div className="primary-nav-items">
-          {PRIMARY_NAV.map((item) => {
+          {PRIMARY_NAV.filter((item) => !item.adminOnly || isAdmin).map((item) => {
             const active = activePrimary === item.id;
             const badge = item.badge === 'inventory' ? lowStockCount : item.badge === 'lab' ? activeLabOrders : 0;
             if (!item.path) {
@@ -491,26 +611,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {syncing && syncDetail && <div id="desktop-sync-detail" className="topbar-sync-detail" role="status">{syncDetail}</div>}
               </div>
             )}
+            <AiAssistant />
             <button type="button" className="topbar-text-action topbar-help" aria-label="帮助中心" title="指标与口径" onClick={() => navigate('/metrics')}><CircleHelp size={21} /><span>帮助中心</span></button>
             <button type="button" className="topbar-text-action topbar-miniprogram" aria-label="小程序尚未接入" title="云端小程序尚未接入当前本地工作台" onClick={() => navigate('/management/data')}><Smartphone size={20} /><span>小程序</span></button>
             <div className="topbar-notify" ref={alertsRef}>
               <button
                 type="button"
                 className="topbar-text-action topbar-message"
-                aria-label="消息通知、随访与库存预警"
+                aria-label={`消息通知，${unreadLabNoticeCount} 条加工催办未读`}
                 aria-expanded={alertsOpen}
-                title="随访与库存效期预警"
+                title="加工催办、随访与库存效期预警"
                 onClick={() => setAlertsOpen((open) => !open)}
               >
                 <Bell size={21} />
-                {(dueFollowUps > 0 || inventoryAlertCount > 0) && <i />}
+                {totalAlertCount > 0 && <i />}
+                {unreadLabNoticeCount > 0 && <b className="topbar-notify-count">{unreadLabNoticeCount > 99 ? '99+' : unreadLabNoticeCount}</b>}
                 <span>消息通知</span>
               </button>
               {alertsOpen && (
                 <div className="topbar-alerts" role="dialog" aria-label="消息通知与预警">
                   <div className="topbar-alerts-head">
-                    <strong>消息通知</strong>
-                    <span>{dueFollowUps + inventoryAlertCount} 项待处理</span>
+                    <div><strong>消息通知</strong><span>{otherAlertCount + labNotices.length} 项待处理 · {unreadLabNoticeCount} 条加工催办未读</span></div>
+                    {labNotices.length > 0 && <button type="button" className="topbar-mark-read" onClick={markAllLabNoticesRead} title="仅将加工提醒标记为今日已读，不代表已处理"><CheckCheck size={13} />全部已读</button>}
+                  </div>
+                  <div className="topbar-alert-group topbar-lab-alerts">
+                    <div className="topbar-alert-title"><span>加工进展催办</span>{unreadLabNoticeCount > 0 && <em>{unreadLabNoticeCount} 条未读</em>}</div>
+                    {labNotices.length ? labNotices.slice(0, 6).map((notice) => {
+                      const unread = labReadState[notice.id] !== noticeToday;
+                      const phone = formatFactoryPhone(notice.factoryPhone);
+                      return <article key={notice.id} className={`topbar-lab-notice severity-${notice.severity}${unread ? ' is-unread' : ' is-read'}`}>
+                        <button type="button" className="topbar-lab-notice-main" onClick={() => openLabNotice(notice)}>
+                          <span className={`topbar-alert-icon${notice.severity === 'red' ? ' is-red' : notice.severity === 'orange' ? ' is-orange' : ' is-purple'}`}>
+                            {notice.kind === 'TRY_IN' ? <CalendarClock size={15} /> : <Factory size={15} />}
+                          </span>
+                          <span className="topbar-lab-notice-copy">
+                            <strong>{notice.title}{unread && <i />}</strong>
+                            <em>{notice.detail}</em>
+                            <small>{notice.orderNo} · {notice.quantity} 件{notice.dueLabel ? ` · 交期 ${notice.dueLabel}` : ''}</small>
+                          </span>
+                          <ChevronRight size={13} className="topbar-lab-notice-arrow" />
+                        </button>
+                        <span className="topbar-lab-notice-actions">
+                          {notice.kind !== 'TRY_IN' && (phone
+                            ? <a href={`tel:${phone.replace(/[^\d+]/g, '')}`} onClick={() => persistLabReadState(nextReadStateAfterOpening([notice], labReadState, noticeToday))} title={`拨打 ${notice.factoryName}：${phone}`}><PhoneCall size={12} />{phone}</a>
+                            : <button type="button" onClick={() => { setAlertsOpen(false); navigate('/lab/factories'); }} title="先在加工厂档案补充联系电话"><PhoneCall size={12} />补工厂电话</button>)}
+                          <button type="button" onClick={() => openLabNotice(notice)}>查看加工单<ChevronRight size={12} /></button>
+                        </span>
+                      </article>;
+                    }) : <div className="topbar-lab-empty"><Factory size={14} /><span>暂无临期、逾期或待试戴加工提醒</span></div>}
+                    {labNotices.length > 6 && <button type="button" className="topbar-lab-more" onClick={() => { setAlertsOpen(false); navigate('/lab?attention=1'); }}>还有 {labNotices.length - 6} 条，进入技加工总览查看</button>}
                   </div>
                   <div className="topbar-alert-group">
                     <div className="topbar-alert-title">随访提醒</div>
@@ -520,6 +669,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         <strong>待随访 {dueFollowUps} 条</strong>
                         <em>含逾期随访，点击进入随访工作台</em>
                       </div>
+                    </button>
+                  </div>
+                  <div className="topbar-alert-group">
+                    <div className="topbar-alert-title">例行工作</div>
+                    <button type="button" className="topbar-alert-row" onClick={() => { setAlertsOpen(false); navigate('/routine?status=OVERDUE'); }}>
+                      <span className={`topbar-alert-icon${routineOverdueCount ? ' is-red' : ''}`}><ClipboardCheck size={15} /></span>
+                      <div><strong>已逾期 {routineOverdueCount} 项</strong><em>消毒、污水、培训、报表等待办，点击核查</em></div>
+                    </button>
+                    <button type="button" className="topbar-alert-row" onClick={() => { setAlertsOpen(false); navigate('/routine'); }}>
+                      <span className="topbar-alert-icon is-orange"><CalendarCheck2 size={15} /></span>
+                      <div><strong>提前提醒内 {routineDueCount} 项</strong><em>含已逾期；按各事项提前提醒天数统计</em></div>
                     </button>
                   </div>
                   <div className="topbar-alert-group">
@@ -546,10 +706,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       </div>
                     </button>
                   </div>
-                  {dueFollowUps + inventoryAlertCount === 0 && <div className="topbar-alerts-empty">暂无待处理提醒</div>}
+                  {otherAlertCount === 0 && labNotices.length === 0 && <div className="topbar-alerts-empty">暂无待处理提醒</div>}
                   <div className="topbar-alerts-foot">
+                    <button type="button" onClick={() => { setAlertsOpen(false); navigate('/routine'); }}>例行工作</button>
                     <button type="button" onClick={() => { setAlertsOpen(false); navigate('/inventory/overview'); }}>打开库房总览</button>
                     <button type="button" onClick={() => { setAlertsOpen(false); navigate('/follow-ups'); }}>查看随访</button>
+                    <button type="button" onClick={() => { setAlertsOpen(false); navigate('/lab'); }}>技加工总览</button>
                   </div>
                 </div>
               )}
@@ -572,8 +734,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {!isToday && !isPatientProfile && subnavItems.length > 1 && (
             <nav className={`module-subnav ${hasVerticalSubnav ? 'is-vertical' : ''}`} aria-label={`${activeGroup.label}子菜单`}>
               <span className="module-subnav-title">{activeGroup.label}</span>
-              <div className="module-subnav-items">
-                {subnavItems.map((item) => {
+              <div className={`module-subnav-items${activeGroup.sections ? ' has-sections' : ''}`}>
+                {activeGroup.sections ? activeGroup.sections.map((section) => {
+                  const expanded = expandedSections[section.id] !== false;
+                  const sectionActive = section.items.some((item) => [item.path, ...(item.aliases ?? [])].includes(location.pathname)
+                    || [item.path, ...(item.aliases ?? [])].some(pathMatches));
+                  return <section key={section.id} className={`subnav-section${expanded ? ' is-expanded' : ' is-collapsed'}${sectionActive ? ' has-active' : ''}`}>
+                    <button
+                      type="button" className="subnav-section-toggle"
+                      aria-expanded={expanded} aria-controls={`subnav-section-${section.id}`}
+                      onClick={() => setExpandedSections((previous) => ({ ...previous, [section.id]: !expanded }))}
+                    >
+                      {section.icon}<span>{section.label}</span>
+                      {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    </button>
+                    {expanded && <div className="subnav-section-items" id={`subnav-section-${section.id}`}>
+                      {section.items.map((item) => {
+                        const itemPaths = [item.path, ...(item.aliases ?? [])];
+                        const hasExactMatch = subnavItems.some((other) => [other.path, ...(other.aliases ?? [])].includes(location.pathname));
+                        const active = hasExactMatch ? itemPaths.includes(location.pathname) : itemPaths.some(pathMatches);
+                        const count = countFor(item.path);
+                        return (
+                          <button key={item.path} type="button" className={`subnav-leaf${active ? ' active' : ''}`} onClick={() => navigate(item.path)} aria-current={active ? 'page' : undefined}>
+                            {ITEM_ICONS[item.path]}<span>{item.label}</span>
+                            {!!count && <i>{count > 99 ? '99+' : count}</i>}
+                          </button>
+                        );
+                      })}
+                    </div>}
+                  </section>;
+                }) : subnavItems.map((item) => {
                   // 有完全匹配的菜单项时只高亮它，避免 /lab 同时吞掉 /lab/factories。
                   const itemPaths = [item.path, ...(item.aliases ?? [])];
                   const hasExactMatch = subnavItems.some((other) => [other.path, ...(other.aliases ?? [])].includes(location.pathname));

@@ -32,6 +32,7 @@ export function baseFields() {
 }
 
 export async function requireActor(actorId: string): Promise<User> {
+  if (!actorId) throw new BusinessError('ACTOR_INACTIVE', '当前员工账号不存在或已停用。');
   const user = await db.users.get(actorId);
   if (!user || !user.active) throw new BusinessError('ACTOR_INACTIVE', '当前员工账号不存在或已停用。');
   return user;

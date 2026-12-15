@@ -36,6 +36,8 @@ describe('online operations channel attribution', () => {
     expect(matchOnlinePlatform('美团团购')).toBe('MEITUAN');
     expect(matchOnlinePlatform('大众点评')).toBe('MEITUAN');
     expect(matchOnlinePlatform('高德地图')).toBe('AMAP');
+    expect(matchOnlinePlatform('美团 / 大众点评')).toBe('MEITUAN');
+    expect(matchOnlinePlatform('抖音、高德地图联合活动')).toBeUndefined();
     expect(matchOnlinePlatform('朋友介绍')).toBeUndefined();
     expect(matchOnlinePlatform('')).toBeUndefined();
   });
@@ -102,6 +104,7 @@ describe('online operations channel attribution', () => {
       transaction('ad2', { type: 'EXPENSE', category: 'MARKETING', amountFen: 800, counterparty: '美团' }),
       transaction('ad3', { type: 'EXPENSE', category: 'MARKETING', amountFen: 600, summary: '高德旺铺年费' }),
       transaction('ad4', { type: 'EXPENSE', category: 'MARKETING', amountFen: 900, summary: '线上推广' }),
+      transaction('ad5', { type: 'EXPENSE', category: 'MARKETING', amountFen: 500, summary: '抖音和高德联合投放' }),
       transaction('rent', { type: 'EXPENSE', category: 'RENT', amountFen: 5_000, summary: '抖音大厦房租' }),
       transaction('void-ad', { type: 'EXPENSE', category: 'MARKETING', amountFen: 700, summary: '抖音推广', status: 'VOID' }),
     ];
@@ -109,7 +112,7 @@ describe('online operations channel attribution', () => {
     expect(result.rows.DOUYIN.promotionFen).toBe(1_500);
     expect(result.rows.MEITUAN.promotionFen).toBe(800);
     expect(result.rows.AMAP.promotionFen).toBe(600);
-    expect(result.unattributedPromotionFen).toBe(900);
+    expect(result.unattributedPromotionFen).toBe(1_400);
     expect(result.totals.receivedFen).toBe(0);
   });
 

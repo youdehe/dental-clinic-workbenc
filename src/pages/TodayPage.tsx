@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  AlertTriangle, Ban, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight,
-  Clock3, FileText, History, PhoneCall, Plus, Search, Stethoscope, UserPlus, Wallet, X,
+  AlertTriangle, Ban, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp,
+  Clock3, FileText, History, PhoneCall, Plus, Search, ShieldCheck, Stethoscope, UserPlus, Wallet, X,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import {
@@ -17,6 +17,7 @@ import type { UndoEncounterStep } from '@/services/patientService';
 import { formatMoneyFen } from '@/services/financeService';
 import { formatFollowUpTime } from '@/services/followUpService';
 import { buildFinancialLinkIndex, getEncounterFinancialSummary } from '@/services/clinicalFinancialLinkService';
+import { isOpenException } from '@/services/disinfectionService';
 import { useSession } from '@/services/session';
 import {
   Badge, Button, ConfirmDialog, EmptyState, useToast,
@@ -27,8 +28,12 @@ import { CheckoutModal } from '@/pages/CheckoutPage';
 import { AppointmentDrawer } from '@/components/AppointmentDrawer';
 import { RecordDrawer } from '@/components/RecordDrawer';
 import { DateTimePicker } from '@/components/DateTimePicker';
+import { DonutChart, TrendChart } from '@/components/charts';
 import femaleAvatar from '@/assets/patient-female.png';
 import maleAvatar from '@/assets/patient-male.png';
+import { DEFAULT_AI_PREFERENCES, type AiHomeShortcut, type AiPreferences } from '@/domain/aiAssistant';
+import { getAiPreferences } from '@/services/aiAssistantService';
+import { CalendarPlus, UploadCloud, WalletCards } from 'lucide-react';
 
 type QueueKind = 'VISITS' | 'FOLLOW_UPS';
 type VisitFilter = 'ALL' | 'BOOKED' | 'ARRIVED' | 'IN_PROGRESS' | 'AWAITING_PAYMENT' | 'COMPLETED' | 'LEFT' | 'MISSING_RECORD' | 'UNPAID';
@@ -36,8 +41,8 @@ type FollowFilter = 'ALL' | FollowUpStatus;
 type VisitTypeFilter = 'ALL' | 'NEW' | 'FOLLOW_UP';
 
 const QUEUE_WIDTH_KEY = 'clinic.todayQueueWidth';
-const QUEUE_DEFAULT_WIDTH = 168;
-const QUEUE_MIN_WIDTH = 140;
+const QUEUE_DEFAULT_WIDTH = 184;
+const QUEUE_MIN_WIDTH = 164;
 const QUEUE_MAX_WIDTH = 320;
 
 function clampQueueWidth(width: number): number {
@@ -87,6 +92,18 @@ export function TodayPage() {
   const [cancelling, setCancelling] = useState(false);
   const [queueWidth, setQueueWidth] = useState(readQueueWidth);
   const [queueDrag, setQueueDrag] = useState<{ startX: number; startWidth: number } | null>(null);
+  const [aiPreferences, setAiPreferences] = useState<AiPreferences>(DEFAULT_AI_PREFERENCES);
+  const [insightsOpen, setInsightsOpen] = useState(() => localStorage.getItem('clinic.todayInsightsCollapsed') !== '1');
+  const [trendMetric, setTrendMetric] = useState<'appointments' | 'visits' | 'records' | 'income'>('appointments');
+
+  useEffect(() => {
+    if (!currentUser) return;
+    let active = true;
+    void getAiPreferences(currentUser.id).then((saved) => { if (active) setAiPreferences(saved); });
+    const refresh = () => { void getAiPreferences(currentUser.id).then((saved) => { if (active) setAiPreferences(saved); }); };
+    window.addEventListener('ai-preferences-updated', refresh);
+    return () => { active = false; window.removeEventListener('ai-preferences-updated', refresh); };
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (!queueDrag) return;
@@ -123,6 +140,9 @@ export function TodayPage() {
   const followUps = useLiveQuery(() => db.followUps.toArray(), [], []) ?? [];
   const finances = useLiveQuery(() => db.financeTransactions.toArray(), [], []) ?? [];
   const receivables = useLiveQuery(() => db.receivables.toArray(), [], []) ?? [];
+  const disinfectionCycles = useLiveQuery(() => db.disinfectionCycles.toArray(), [], []) ?? [];
+  const disinfectionOpenExceptions = disinfectionCycles.filter((cycle) => !cycle.deletedAt && isOpenException(cycle)).length;
+  const disinfectionPendingRelease = disinfectionCycles.filter((cycle) => !cycle.deletedAt && cycle.releaseStatus === 'PENDING' && cycle.result === 'PASS' && !cycle.exceptionOpen && !cycle.quarantineReason).length;
 
   const patientMap = new Map(patients.map((patient) => [patient.id, patient]));
   const userMap = new Map(users.map((user) => [user.id, user.name]));
@@ -166,6 +186,35 @@ export function TodayPage() {
   const todayIncomeFen = rangeIncomeFen;
   const todayVoidCount = rangeVoidCount;
 
+  // 仅使用本地真实业务数据绘制近 7 日趋势，缺失日期按 0 计，不生成演示曲线。
+  const metricTrends = useMemo(() => {
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(`${today}T12:00:00`);
+      date.setDate(date.getDate() - 6 + index);
+      return dateKeyLocal(date);
+    });
+    const countByDay = (items: Array<{ scheduledAt?: string; createdAt?: string; dueDate?: string; occurredAt?: string }>, field: 'scheduledAt' | 'createdAt' | 'dueDate' | 'occurredAt') => {
+      const counts = new Map(days.map((day) => [day, 0]));
+      for (const item of items) {
+        const raw = item[field];
+        if (!raw) continue;
+        const day = dateKeyLocal(raw);
+        if (counts.has(day)) counts.set(day, (counts.get(day) ?? 0) + 1);
+      }
+      return days.map((day) => counts.get(day) ?? 0);
+    };
+    const validEncounters = encounters.filter((encounter) => !encounter.deletedAt);
+    const arrivedEncounters = validEncounters.filter((encounter) => encounter.status !== 'CANCELLED' && encounter.status !== 'BOOKED');
+    const trendIncome = finances.filter((item) => !item.deletedAt && item.status === 'ACTIVE' && item.type === 'INCOME' && item.cashEffect !== false && item.category !== 'MEMBERSHIP_RECHARGE');
+    return {
+      days,
+      appointments: countByDay(validEncounters.filter((encounter) => encounter.status !== 'CANCELLED'), 'scheduledAt'),
+      visits: countByDay(arrivedEncounters, 'scheduledAt'),
+      records: days.map((day) => arrivedEncounters.filter((encounter) => dateKeyLocal(encounter.scheduledAt) === day && recordEncounterIds.has(encounter.id)).length),
+      income: days.map((day) => trendIncome.filter((item) => dateKeyLocal(item.occurredAt) === day).reduce((sum, item) => sum + item.amountFen, 0)),
+    };
+  }, [today, encounters, finances, recordEncounterIds]);
+
   const visitBase = encounters.filter((encounter) => {
     if (encounter.deletedAt) return false;
     const visitDate = dateKeyLocal(encounter.scheduledAt);
@@ -183,16 +232,29 @@ export function TodayPage() {
   const hasArrived = (encounter: Encounter) => encounter.status !== 'BOOKED' && encounter.status !== 'CANCELLED';
   const isPaid = (encounter: Encounter) => getEncounterFinancialSummary(financialIndex, encounter).paid;
   const hasBill = (encounter: Encounter) => getEncounterFinancialSummary(financialIndex, encounter).hasReceivable;
-  const filteredVisits = visitBase.filter((encounter) => {
-    switch (visitStatus) {
+  const matchesVisitStatus = (encounter: Encounter, status: VisitFilter) => {
+    switch (status) {
       case 'ALL': return true;
       case 'LEFT': return !!encounter.leftAt;
       case 'MISSING_RECORD': return hasArrived(encounter) && !recordEncounterIds.has(encounter.id);
       case 'AWAITING_PAYMENT': return (!!encounter.treatment?.trim() || hasBill(encounter)) && !isPaid(encounter);
       case 'UNPAID': return hasArrived(encounter) && !isPaid(encounter);
-      default: return encounter.status === visitStatus;
+      default: return encounter.status === status;
     }
-  });
+  };
+  const filteredVisits = visitBase.filter((encounter) => matchesVisitStatus(encounter, visitStatus));
+  const visitStatusCounts = Object.fromEntries(
+    VISIT_FILTERS.map((filter) => [filter.key, visitBase.filter((encounter) => matchesVisitStatus(encounter, filter.key)).length]),
+  ) as Record<VisitFilter, number>;
+  const completedInRange = activeInRange.filter((encounter) => encounter.status === 'COMPLETED').length;
+  const arrivedForProgress = activeInRange.filter((encounter) => encounter.status !== 'BOOKED').length;
+  const visitProgress = arrivedForProgress ? Math.round((completedInRange / arrivedForProgress) * 100) : 0;
+  const awaitingPaymentInRange = activeInRange.filter((encounter) => (!!encounter.treatment?.trim() || hasBill(encounter)) && !isPaid(encounter));
+  const recordedInRange = arrivedInRange.filter((encounter) => recordEncounterIds.has(encounter.id)).length;
+  const missingRecordInRange = arrivedInRange.length - recordedInRange;
+  const arrivalRate = activeInRange.length ? Math.round((arrivedInRange.length / activeInRange.length) * 100) : 0;
+  const recordRate = arrivedInRange.length ? Math.round((recordedInRange / arrivedInRange.length) * 100) : 0;
+  const followCompletionRate = followUpsInRange.length ? Math.round((doneInRange.length / followUpsInRange.length) * 100) : 0;
 
   const filteredFollowUps = followUps.filter((follow) => {
     if (follow.deletedAt) return false;
@@ -221,6 +283,7 @@ export function TodayPage() {
     DONE: followOverview.filter((follow) => follow.status === 'DONE').length,
     CANCELLED: followOverview.filter((follow) => follow.status === 'CANCELLED').length,
   };
+  const overdueFollowCount = followStatusCounts.OVERDUE;
 
   const shiftRange = (direction: -1 | 1) => {
     const start = new Date(`${fromDate || toDate || today}T12:00:00`);
@@ -343,41 +406,181 @@ export function TodayPage() {
     setPricing({ encounter, mode: 'CHARGE' });
   };
 
+  const openVisitPriority = (status: VisitFilter) => {
+    setQueue('VISITS');
+    setVisitStatus(status);
+    setVisitType('ALL');
+    setDentistId('ALL');
+    setIncludeBooked(true);
+    setIncludeRegistered(true);
+  };
+
+  const openFollowPriority = (status: FollowFilter) => {
+    setQueue('FOLLOW_UPS');
+    setFollowStatus(status);
+    setFollowType('ALL');
+    setKeyword('');
+    setKeywordInput('');
+  };
+
+  const toggleInsights = () => {
+    setInsightsOpen((open) => {
+      try { localStorage.setItem('clinic.todayInsightsCollapsed', open ? '1' : '0'); } catch { /* 仅保留本次展开状态 */ }
+      return !open;
+    });
+  };
+
+  const trendOptions = [
+    { key: 'appointments' as const, label: '预约', color: '#e9a24c', values: metricTrends.appointments, formatter: (value: number) => `${Math.round(value)}` },
+    { key: 'visits' as const, label: '到院', color: '#4d94d4', values: metricTrends.visits, formatter: (value: number) => `${Math.round(value)}` },
+    { key: 'records' as const, label: '病历', color: '#c4a13d', values: metricTrends.records, formatter: (value: number) => `${Math.round(value)}` },
+    { key: 'income' as const, label: '收费', color: '#159e8f', values: metricTrends.income, formatter: (value: number) => `${Math.round(value / 100)}` },
+  ];
+  const activeTrend = trendOptions.find((item) => item.key === trendMetric) ?? trendOptions[0];
+  const awaitingPaymentIds = new Set(awaitingPaymentInRange.map((item) => item.id));
+  const statusCounts = { booked: 0, active: 0, payment: 0, completed: 0, other: 0 };
+  for (const encounter of activeInRange) {
+    if (encounter.status === 'BOOKED') statusCounts.booked += 1;
+    else if (awaitingPaymentIds.has(encounter.id)) statusCounts.payment += 1;
+    else if (encounter.status === 'COMPLETED') statusCounts.completed += 1;
+    else if (['ARRIVED', 'IN_PROGRESS'].includes(encounter.status)) statusCounts.active += 1;
+    else statusCounts.other += 1;
+  }
+  const statusSegments = [
+    { label: '未到院', value: statusCounts.booked, color: '#e7a455' },
+    { label: '接诊中 / 已到院', value: statusCounts.active, color: '#4d94d4' },
+    { label: '待收费', value: statusCounts.payment, color: '#d77962' },
+    { label: '已完成', value: statusCounts.completed, color: '#48a77b' },
+    { label: '已离店 / 其他', value: statusCounts.other, color: '#9aaab2' },
+  ].filter((item) => item.value > 0);
+
+  const dateHeading = isSingleDay && fromDate === today
+    ? '今日接诊工作台'
+    : isSingleDay ? '当日接诊工作台' : '区间接诊工作台';
+  // 顶栏已有「新建患者」，队列主操作区已有「新建预约 / 新建就诊」，快捷栏不再重复。
+  const visibleHomeShortcuts = aiPreferences.homeShortcuts.filter((shortcut) => !['newAppointment', 'newVisit', 'newPatient'].includes(shortcut));
+
   return (
     <div className="today-page replica-today">
-      <button type="button" className="today-promo" onClick={() => navigate('/management/data')}>
-        <span className="today-promo-main">数据安全 · 定期备份</span>
-        <span className="today-promo-sub">患者病历与收费数据仅保存在本机，清理浏览器前请先导出完整备份</span>
-        <span className="today-promo-tag">备份与迁移</span>
-        <span className="today-promo-value">立即检查 <b>→</b></span>
-      </button>
+      <header className="today-command-header">
+        <div className="today-heading-copy">
+          <div className="today-heading-eyebrow"><span />CLINIC DAILY OVERVIEW</div>
+          <h1>{dateHeading}</h1>
+          <p>就诊、病历与收费状态实时更新</p>
+        </div>
+        {(disinfectionOpenExceptions > 0 || disinfectionPendingRelease > 0) && <button
+          type="button"
+          className={`today-disinfection-alert${disinfectionOpenExceptions ? ' is-danger' : ' is-warning'}`}
+          onClick={() => navigate(disinfectionOpenExceptions ? '/disinfection/records?exception=OPEN' : '/disinfection/records?release=PENDING')}
+          title="查看消毒异常与待放行批次"
+        >
+          <ShieldCheck size={15} />
+          <span>{disinfectionOpenExceptions ? `消毒异常 ${disinfectionOpenExceptions} 批` : `待放行 ${disinfectionPendingRelease} 批`}</span>
+          <ChevronRight size={13} />
+        </button>}
+        <button type="button" className="today-backup-link" onClick={() => navigate('/management/data')} title="检查数据备份与迁移">
+          <ShieldCheck size={15} /><span>数据仅存本机 · 定期备份</span><ChevronRight size={13} />
+        </button>
+      </header>
 
       <section className="replica-metrics" aria-label={`${metricPeriod}核心数据`}>
-        <ReplicaMetric tone="teal" icon={<UserPlus size={21} />} label={`${metricPeriod}新建患者`} value={newPatientsInRange.length} unit="人" left={`系统建档 ${newPatientsInRange.filter((patient) => !patient.tags.includes('演示数据')).length}`} right="扫码建档 0" onClick={() => navigate(isSingleDay && fromDate === today ? '/patients?createdRange=TODAY' : `/patients?from=${fromDate}&to=${toDate}`)} />
-        <ReplicaMetric tone="orange" icon={<CalendarDays size={21} />} label={`${metricPeriod}预约`} value={activeInRange.length} unit="人次" left={`已到院 ${arrivedInRange.length}`} right={`未确认 ${activeInRange.filter((item) => item.status === 'BOOKED').length}`} onClick={() => navigate(`/appointments?date=${fromDate || today}`)} />
-        <ReplicaMetric tone="blue" icon={<Stethoscope size={21} />} label={`${metricPeriod}就诊`} value={arrivedInRange.length} unit="人次" left={`初诊 ${arrivedInRange.filter((item) => item.visitType === 'NEW').length}`} right={`复诊 ${arrivedInRange.filter((item) => item.visitType !== 'NEW').length}`} onClick={() => { setVisitStatus('ALL'); setQueue('VISITS'); }} />
-        <ReplicaMetric tone="yellow" icon={<FileText size={21} />} label={`${metricPeriod}病历数`} value={arrivedInRange.filter((item) => recordEncounterIds.has(item.id)).length} unit="份" left={`未写 ${arrivedInRange.filter((item) => !recordEncounterIds.has(item.id)).length}`} right={`已写 ${arrivedInRange.filter((item) => recordEncounterIds.has(item.id)).length}`} onClick={() => navigate(`/encounters?date=${fromDate || today}`)} />
-        <ReplicaMetric tone="green" icon={<PhoneCall size={21} />} label={`${metricPeriod}计划回访`} value={followUpsInRange.length} unit="人次" left={`未完成 ${pendingInRange.length}`} right={`已完成 ${doneInRange.length}`} onClick={() => navigate(isSingleDay && fromDate === today ? '/follow-ups?due=today&status=ALL' : `/follow-ups?from=${fromDate}&to=${toDate}&status=ALL`)} />
-        <ReplicaMetric
-          tone="teal"
-          icon={<Wallet size={21} />}
-          label={`${metricPeriod}收费`}
-          value={rangeIncomeFen ? formatMoneyFen(rangeIncomeFen) : '0.00'}
-          unit="元"
-          left={`收费 ${rangeIncome.length} 笔`}
-          right={`作废 ${rangeVoidCount} 笔`}
+        {!aiPreferences.hiddenHomeMetrics.includes('newPatients') && <ReplicaMetric
+          tone="teal" icon={<UserPlus size={19} />} label={`${metricPeriod}新建患者`} value={newPatientsInRange.length} unit="人"
+          left={`系统建档 ${newPatientsInRange.filter((patient) => !patient.tags.includes('演示数据')).length}`} right="扫码建档 0"
+          onClick={() => navigate(isSingleDay && fromDate === today ? '/patients?createdRange=TODAY' : `/patients?from=${fromDate}&to=${toDate}`)}
+        />}
+        {!aiPreferences.hiddenHomeMetrics.includes('appointments') && <ReplicaMetric
+          tone="orange" icon={<CalendarDays size={19} />} label={`${metricPeriod}预约`} value={activeInRange.length} unit="人次"
+          left={`已到院 ${arrivedInRange.length}`} right={`未到 ${activeInRange.filter((item) => item.status === 'BOOKED').length}`}
+          progress={arrivalRate} progressLabel="到院率"
+          onClick={() => navigate(`/appointments?date=${fromDate || today}`)}
+        />}
+        {!aiPreferences.hiddenHomeMetrics.includes('visits') && <ReplicaMetric
+          tone="blue" icon={<Stethoscope size={19} />} label={`${metricPeriod}就诊`} value={arrivedInRange.length} unit="人次"
+          left={`初诊 ${arrivedInRange.filter((item) => item.visitType === 'NEW').length}`} right={`复诊 ${arrivedInRange.filter((item) => item.visitType !== 'NEW').length}`}
+          progress={visitProgress} progressLabel="完成率"
+          onClick={() => openVisitPriority('ALL')}
+        />}
+        {!aiPreferences.hiddenHomeMetrics.includes('records') && <ReplicaMetric
+          tone="yellow" icon={<FileText size={19} />} label={`${metricPeriod}病历数`} value={recordedInRange} unit="份"
+          left={`未写 ${missingRecordInRange}`} right={`到院共 ${arrivedInRange.length}`}
+          progress={recordRate} progressLabel="病历完成"
+          onClick={() => openVisitPriority('MISSING_RECORD')}
+        />}
+        {!aiPreferences.hiddenHomeMetrics.includes('followUps') && <ReplicaMetric
+          tone="green" icon={<PhoneCall size={19} />} label={`${metricPeriod}计划回访`} value={followUpsInRange.length} unit="人次"
+          left={`未完成 ${pendingInRange.length}`} right={`已完成 ${doneInRange.length}`}
+          progress={followCompletionRate} progressLabel="回访完成"
+          onClick={() => openFollowPriority('ALL')}
+        />}
+        {!aiPreferences.hiddenHomeMetrics.includes('income') && <ReplicaMetric
+          tone="teal" icon={<Wallet size={19} />} label={`${metricPeriod}收费`}
+          value={rangeIncomeFen ? formatMoneyFen(rangeIncomeFen) : '0.00'} unit="元"
+          left={`收费 ${rangeIncome.length} 笔`} right={`作废 ${rangeVoidCount} 笔`}
           onClick={() => navigate(`/finance?view=transactions&from=${fromDate}&to=${toDate}`)}
-        />
+        />}
       </section>
+
+      <section className={`today-insights${insightsOpen ? ' is-open' : ' is-collapsed'}`} aria-label="今日运营可视化概览">
+        <button type="button" className="today-insights-toggle" aria-expanded={insightsOpen} onClick={toggleInsights}>
+          <span className="today-insights-title"><span className="today-insights-dot" />可视化分析<small>趋势与状态构成</small></span>
+          <span className="today-insights-toggle-action">{insightsOpen ? '收起图表' : '展开图表'}{insightsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}</span>
+        </button>
+        {insightsOpen && <div className="today-insights-grid">
+          <article className="today-trend-panel">
+            <header className="today-insight-head"><div><strong>近 7 日趋势</strong><span>{activeTrend.key === 'income' ? '治疗收费 · 元，不含会员充值' : '按预约 / 到院日期统计'}</span></div><div className="today-trend-tabs" role="tablist" aria-label="趋势指标">
+              {trendOptions.map((item) => <button key={item.key} type="button" role="tab" aria-selected={trendMetric === item.key} className={trendMetric === item.key ? 'active' : ''} onClick={() => setTrendMetric(item.key)}>{item.label}</button>)}
+            </div></header>
+            <div className="today-trend-chart">
+              <TrendChart
+                labels={metricTrends.days.map((day) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`)}
+                series={[{ name: activeTrend.label, color: activeTrend.color, values: activeTrend.values }]}
+                height={150}
+                yFormatter={activeTrend.formatter}
+              />
+            </div>
+          </article>
+
+          <article className="today-status-panel">
+            <header className="today-insight-head"><div><strong>就诊状态</strong><span>当前区间 · 按人计数</span></div></header>
+            {statusSegments.length ? <DonutChart
+              data={statusSegments}
+              centerValue={String(activeInRange.length)}
+              centerLabel="预约 / 就诊"
+              valueFormatter={(value) => `${value} 人`}
+            /> : <div className="today-status-empty"><CalendarDays size={24} /><span>当前区间暂无就诊安排</span></div>}
+          </article>
+        </div>}
+      </section>
+
+      {visibleHomeShortcuts.length > 0 && <nav className="ai-home-shortcuts" aria-label="个人常用快捷入口">
+        {visibleHomeShortcuts.map((shortcut) => {
+          const config: Record<AiHomeShortcut, { label: string; icon: React.ReactNode; action: () => void }> = {
+            newAppointment: { label: '新建预约', icon: <CalendarPlus size={14} />, action: () => setBookingDraft({}) },
+            newVisit: { label: '新建就诊', icon: <Plus size={14} />, action: () => navigate('/encounters?new=1') },
+            newPatient: { label: '新建患者', icon: <UserPlus size={14} />, action: () => navigate('/patients?new=1') },
+            newFollowUp: { label: '新建随访', icon: <PhoneCall size={14} />, action: () => navigate('/follow-ups?new=1') },
+            uploadAsset: { label: '上传影像', icon: <UploadCloud size={14} />, action: () => navigate('/assets?upload=1') },
+            finance: { label: '财务分析', icon: <WalletCards size={14} />, action: () => navigate('/finance') },
+          };
+          const item = config[shortcut];
+          return <button key={shortcut} type="button" className="ai-home-shortcut" onClick={item.action}>{item.icon}{item.label}</button>;
+        })}
+      </nav>}
 
       <section className={`replica-workbench${queueDrag ? ' is-resizing' : ''}`} style={{ '--queue-width': `${queueWidth}px` } as React.CSSProperties}>
         <aside className="replica-queue-switch" aria-label="业务队列">
-          <button type="button" className={queue === 'VISITS' ? 'active' : ''} onClick={() => setQueue('VISITS')}>
-            <span>{metricPeriod}就诊</span><small>{activeInRange.length} 人次</small>
+          <div className="queue-switch-caption"><span>业务队列</span><small>{isSingleDay ? '当日' : '区间'}</small></div>
+          <button type="button" className={`queue-nav-button${queue === 'VISITS' ? ' active' : ''}`} onClick={() => setQueue('VISITS')} aria-pressed={queue === 'VISITS'}>
+            <span className="queue-nav-icon"><Stethoscope size={17} /></span>
+            <span className="queue-nav-copy"><strong>{metricPeriod}就诊</strong><small>到院 · 处置 · 收费 · 病历</small></span>
           </button>
-          <button type="button" className={queue === 'FOLLOW_UPS' ? 'active' : ''} onClick={() => setQueue('FOLLOW_UPS')}>
-            <span>{metricPeriod}回访</span><small>{pendingInRange.length}/{followUpsInRange.length} 人次</small>
+          <button type="button" className={`queue-nav-button${queue === 'FOLLOW_UPS' ? ' active' : ''}`} onClick={() => setQueue('FOLLOW_UPS')} aria-pressed={queue === 'FOLLOW_UPS'}>
+            <span className="queue-nav-icon"><PhoneCall size={17} /></span>
+            <span className="queue-nav-copy"><strong>{metricPeriod}回访</strong><small>回访计划与结果登记</small></span>
+            {overdueFollowCount > 0 && <em className="queue-nav-badge is-danger">{overdueFollowCount}</em>}
           </button>
+          <div className="queue-side-note"><Clock3 size={13} /><span>点击姓名查看档案<br />右侧圆点处理就诊流程</span></div>
           <div
             className="replica-queue-resizer"
             role="separator"
@@ -414,11 +617,7 @@ export function TodayPage() {
                   aria-selected={visitStatus === filter.key}
                   className={visitStatus === filter.key ? 'active' : ''}
                   onClick={() => setVisitStatus(filter.key)}
-                >{filter.label}</button>)}
-              </div>
-              <div className="replica-include-toggles" role="group" aria-label="记录包含范围">
-                <button type="button" className={includeBooked ? 'active' : ''} onClick={() => setIncludeBooked((value) => !value)} title="是否包含「预约未到」的就诊记录">包含预约</button>
-                <button type="button" className={includeRegistered ? 'active' : ''} onClick={() => setIncludeRegistered((value) => !value)} title="是否包含「已挂号待接诊」的就诊记录">包含挂号</button>
+                ><span>{filter.label}</span><em className={visitStatusCounts[filter.key] ? '' : 'is-zero'}>{visitStatusCounts[filter.key]}</em></button>)}
               </div>
               <div className="replica-create-actions">
                 <Button size="sm" variant="primary" icon={<CalendarDays size={13} />} onClick={() => setBookingDraft({})}>创建预约</Button>
@@ -446,6 +645,11 @@ export function TodayPage() {
                   <option value="ALL">全部</option>
                   {dentists.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
                 </select>
+              </div>
+              <div className="replica-include-toggles" role="group" aria-label="记录包含范围">
+                <span>显示</span>
+                <button type="button" className={includeBooked ? 'active' : ''} aria-pressed={includeBooked} onClick={() => setIncludeBooked((value) => !value)} title="是否包含「预约未到」的就诊记录">预约未到</button>
+                <button type="button" className={includeRegistered ? 'active' : ''} aria-pressed={includeRegistered} onClick={() => setIncludeRegistered((value) => !value)} title="是否包含「已挂号待接诊」的就诊记录">已挂号</button>
               </div>
             </div>
 
@@ -495,6 +699,7 @@ export function TodayPage() {
                     return (
                       <tr key={encounter.id} className={cancelled ? 'cancelled-row' : ''}>
                         <td className="replica-patient-cell">
+                          <div className="replica-patient-inner">
                           {patient && (patient.avatar || patient.gender === 'FEMALE' || patient.gender === 'MALE') ? (
                             <img className="replica-avatar replica-avatar-photo" src={patient.avatar || (patient.gender === 'FEMALE' ? femaleAvatar : maleAvatar)} alt="" />
                           ) : (
@@ -508,6 +713,7 @@ export function TodayPage() {
                             {patient && patient.tags.filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).length > 3 && <em className="replica-patient-tag more" title={patient.tags.join('、')}>+{patient.tags.filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).length - 3}</em>}
                           </span>
                           {patient?.tags.includes('演示数据') && <em className="demo-flag">演示</em>}
+                          </div>
                         </td>
                         <td className="mono-cell">{patient?.chartNo ?? '—'}</td>
                         <td className="replica-phone-cell">{patient?.phone || '—'}</td>
@@ -545,7 +751,7 @@ export function TodayPage() {
                 </tbody>
               </table>
             </div>
-            <div className="replica-table-footer"><span>共 {filteredVisits.length} 条记录</span><span>点击患者姓名查看档案；使用右侧流程按钮处理本次就诊，病历请点击“病历”列的加号或勾选图标</span></div>
+            <div className="replica-table-footer"><span>当前显示 <strong>{filteredVisits.length}</strong> / {visitBase.length} 条记录</span><span>点击患者姓名查看档案；使用右侧流程按钮处理本次就诊，病历请点击“病历”列的加号或勾选图标</span></div>
           </> : <>
             <div className="follow-overview-grid" aria-label="回访状态概览">
               {([
@@ -672,15 +878,34 @@ export function TodayPage() {
   );
 }
 
-function ReplicaMetric({ tone, icon, label, value, unit, left, right, onClick }: {
+function ReplicaMetric({ tone, icon, label, value, unit, left, right, onClick, progress, progressLabel }: {
   tone: 'teal' | 'orange' | 'blue' | 'yellow' | 'green';
   icon: React.ReactNode; label: string; value: React.ReactNode; unit: string; left: string; right: string;
   onClick?: () => void;
+  progress?: number;
+  progressLabel?: string;
 }) {
+  const valueLength = String(value).length;
+  const valueSize = valueLength > 10 ? ' is-very-long' : valueLength > 7 ? ' is-long' : '';
   const content = <>
-    <div className="replica-metric-label">{label}</div>
-    <div className="replica-metric-value">{value}<small>{unit}</small></div>
-    <span className="replica-metric-icon">{icon}</span>
+    <div className="replica-metric-top">
+      <span className="replica-metric-label">{label}</span>
+      <span className="replica-metric-icon">{icon}</span>
+    </div>
+    <div className="replica-metric-main">
+      <div className={`replica-metric-value${valueSize}`} title={String(value)}>{value}<small>{unit}</small></div>
+    </div>
+    {progress !== undefined ? <div
+      className="replica-metric-progress"
+      role="progressbar"
+      aria-label={progressLabel}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progress}
+    >
+      <span className="replica-progress-track"><i style={{ width: `${Math.max(0, Math.min(100, progress))}%` }} /></span>
+      <span>{progressLabel}<b>{progress}%</b></span>
+    </div> : null}
     <div className="replica-metric-foot"><span>{left}</span><span>{right}</span></div>
   </>;
   if (onClick) return <button type="button" className={`replica-metric metric-${tone} is-clickable`} onClick={onClick} title={`查看${label}相关记录`}>{content}</button>;

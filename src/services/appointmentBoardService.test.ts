@@ -233,6 +233,33 @@ describe('adjustAppointmentSchedule', () => {
     expect(hasSavedMedicalRecord(afterTreatment)).toBe(true);
   });
 
+  it('普通处置更新保留已审核标记，重新审核可更新审核人、时间和内容指纹', async () => {
+    const original = encounter('e-record-reviewed', {
+      status: 'IN_PROGRESS',
+      diagnosis: '深龋',
+      recordWrittenAt: '2026-12-14T10:00:00.000Z',
+      recordHasContent: true,
+      recordReviewedAt: '2026-12-14T10:05:00.000Z',
+      recordReviewedBy: actor.id,
+      recordReviewSignature: 'fnv1a-old',
+    });
+    await db.encounters.put(original);
+
+    const afterTreatment = await saveEncounter({ ...original, treatment: '去腐充填' }, actor.id);
+    expect(afterTreatment.recordReviewedAt).toBe(original.recordReviewedAt);
+    expect(afterTreatment.recordReviewSignature).toBe('fnv1a-old');
+
+    const reviewed = await saveEncounter({
+      ...afterTreatment,
+      recordReviewedAt: '2026-12-14T10:20:00.000Z',
+      recordReviewedBy: otherDentist.id,
+      recordReviewSignature: 'fnv1a-new',
+    }, actor.id);
+    expect(reviewed.recordReviewedAt).toBe('2026-12-14T10:20:00.000Z');
+    expect(reviewed.recordReviewedBy).toBe(otherDentist.id);
+    expect(reviewed.recordReviewSignature).toBe('fnv1a-new');
+  });
+
   it('病历清空后保持未写，之后新增处置摘要也不会重新勾选', async () => {
     const original = encounter('e-record-cleared', {
       status: 'IN_PROGRESS',

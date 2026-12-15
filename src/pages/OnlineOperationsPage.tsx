@@ -277,7 +277,7 @@ export default function OnlineOperationsPage() {
               <tfoot><tr><td>已识别渠道合计</td><td>{effect.totals.newPatients}</td><td>{effect.totals.visitCount} / {effect.totals.visitPatients}</td><td>{effect.totals.payingPatients}</td><td className="online-money">{formatMoneyFen(effect.totals.receivedFen)}</td><td className="online-money">{formatMoneyFen(effect.totals.promotionFen)}</td><td /></tr></tfoot>
             </table>
           </div>
-          <div className="online-unattributed">另有 <strong>{formatMoneyFen(effect.unattributedPromotionFen)} 元</strong>市场推广支出未注明平台，未强行分摊。可在运营支出的摘要或对方名称中补充“抖音 / 美团 / 高德”。<button type="button" onClick={() => navigate('/expenses')}>前往运营支出</button></div>
+          <div className="online-unattributed">另有 <strong>{formatMoneyFen(effect.unattributedPromotionFen)} 元</strong>市场推广支出未注明唯一平台，未强行分摊。可在运营支出的摘要或对方名称中补充“抖音 / 美团 / 高德”；同时涉及多个平台的费用请拆开登记。<button type="button" onClick={() => navigate('/expenses')}>前往运营支出</button></div>
         </Card>
 
         <Card className="online-todo-card">

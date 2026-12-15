@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Encounter, FinanceTransaction, Membership, Receivable } from '@/domain/types';
+import type { Encounter, FinanceTransaction, Membership, Patient, Receivable } from '@/domain/types';
 import { buildAnnualOperations, collectOperationYears } from './annualOperationsService';
 
 function finance(id: string, patch: Partial<FinanceTransaction> = {}): FinanceTransaction {
@@ -28,6 +28,14 @@ function encounter(id: string, patch: Partial<Encounter> = {}): Encounter {
     createdAt: '2026-03-08', updatedAt: '2026-03-08', createdBy: 'u1', syncVersion: 1,
     ...patch,
   } as Encounter;
+}
+
+function patient(id: string, patch: Partial<Patient> = {}): Patient {
+  return {
+    id, chartNo: id, name: id, gender: 'FEMALE', status: 'ACTIVE', tags: [],
+    createdAt: '2026-03-02T09:00:00', updatedAt: '2026-03-02T09:00:00', syncVersion: 1,
+    ...patch,
+  } as Patient;
 }
 
 function membership(id: string, patch: Partial<Membership> = {}): Membership {
@@ -65,6 +73,13 @@ describe('年度经营数据聚合', () => {
         membership('renew', { isRenewal: true, startDate: '2026-04-01' }),
         membership('cancelled-member', { status: 'CANCELLED' }),
       ],
+      patients: [
+        patient('created-march'),
+        patient('created-april', { createdAt: '2026-04-02T09:00:00' }),
+        patient('deleted', { deletedAt: '2026-03-03T09:00:00' }),
+        patient('merged', { status: 'MERGED' }),
+        patient('last-year', { createdAt: '2025-12-31T09:00:00' }),
+      ],
     });
 
     const march = summary.months[2];
@@ -76,10 +91,14 @@ describe('年度经营数据聚合', () => {
     expect(march.netCashFen).toBe(6_000);
     expect(march.visitTotal).toBe(2);
     expect(march.visits).toMatchObject({ NEW: 1, FOLLOW_UP: 1 });
+    expect(march.newPatients).toBe(1);
+    expect(summary.months[3].newPatients).toBe(1);
     expect(march.newMemberships).toBe(1);
     expect(summary.months[3].renewalMemberships).toBe(1);
     expect(summary.totals.billedFen).toBe(20_000);
     expect(summary.totals.visitCount).toBe(2);
+    expect(summary.totals.newPatientCount).toBe(2);
+    expect(summary.visitsByType.FOLLOW_UP).toBe(1);
   });
 
   it('排除晚于统计截止日的未来流水、预约、开单和会员卡', () => {
@@ -89,12 +108,14 @@ describe('年度经营数据聚合', () => {
       receivables: [bill('future-bill', { issuedAt: '2026-12-14' })],
       encounters: [encounter('future-visit', { scheduledAt: '2026-12-14' })],
       memberships: [membership('future-member', { startDate: '2026-12-14' })],
+      patients: [patient('future-patient', { createdAt: '2026-12-14T09:00:00' })],
     });
 
     expect(summary.totals.incomeFen).toBe(0);
     expect(summary.totals.billedFen).toBe(0);
     expect(summary.totals.visitCount).toBe(0);
     expect(summary.totals.newMemberships).toBe(0);
+    expect(summary.totals.newPatientCount).toBe(0);
     expect(summary.completedEncounterCount).toBe(0);
   });
 

@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  Check, CircleHelp, Download, GripVertical, Pencil, Plus, Trash2, Upload, X,
+  Check, CircleHelp, Download, GripVertical, Pencil, Plus, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
-import { db } from '@/data/db';
-import type { ChargeCategory, ChargeMethod, ChargePackage, TreatmentItem } from '@/domain/types';
+import { db, TENANT_ID, CLINIC_ID } from '@/data/db';
+import type { ChargeCategory, ChargeItemKind, ChargeMethod, ChargePackage, TreatmentItem } from '@/domain/types';
 import { downloadBlob, nowIso, todayLocal } from '@/services/id';
+import { parseCsv } from '@/services/importService';
+import { CHARGE_PRICE_BOOK_VERSION } from '@/domain/chargePriceBook20261214';
 import {
   deleteChargeCategory, deleteChargeMethod, deleteChargePackage, reorderChargeCategories,
   reorderChargeMethods, saveChargeCategory, saveChargeMethod, saveChargePackage,
@@ -15,11 +17,15 @@ import {
 } from '@/services/treatmentItemService';
 import { useSession } from '@/services/session';
 import { Button, ConfirmDialog, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
+import { TechnicalPricesTab } from '@/components/TechnicalPricesTab';
+import { applySystemChargeKindSuggestions, saveChargeKind, saveChargeKinds } from '@/services/chargeKindService';
+import { CHARGE_KIND_LABELS, retainVisibleSelectedIds } from '@/domain/chargeKindRules';
 
-type ChargeTab = 'items' | 'packages' | 'methods';
+type ChargeTab = 'items' | 'technical-prices' | 'packages' | 'methods';
 
 const TABS: Array<{ id: ChargeTab; label: string }> = [
   { id: 'items', label: '收费项目设置' },
+  { id: 'technical-prices', label: '技术价格管理' },
   { id: 'packages', label: '组合收费设置' },
   { id: 'methods', label: '收费方式设置' },
 ];
@@ -38,6 +44,7 @@ export function ChargeItemsPage() {
         ))}
       </div>
       {tab === 'items' && <ItemsTab />}
+      {tab === 'technical-prices' && <TechnicalPricesTab />}
       {tab === 'packages' && <PackagesTab />}
       {tab === 'methods' && <MethodsTab />}
     </div>
@@ -53,18 +60,31 @@ interface ChargeDraft {
   active: boolean;
   allowItemDiscount: boolean;
   allowOrderDiscount: boolean;
+  allowMembershipDiscount: boolean;
+  kind: ChargeItemKind;
+  inventoryItemId: string;
+  consumablePricingMode: 'PURCHASE_COST' | 'MANUAL';
+  manualPriceReason: string;
+  defaultQuantity: string;
 }
 
 const EMPTY_DRAFT: ChargeDraft = {
   category: '', code: '', name: '', price: '', unit: '次', active: true,
-  allowItemDiscount: true, allowOrderDiscount: true,
+  allowItemDiscount: true, allowOrderDiscount: true, allowMembershipDiscount: true,
+  kind: 'SERVICE', inventoryItemId: '', consumablePricingMode: 'PURCHASE_COST', manualPriceReason: '', defaultQuantity: '1',
 };
+
+const KIND_LABELS = CHARGE_KIND_LABELS;
+
+const ROLE_LABELS = { BASE: '主项目', SURCHARGE: '加收项', REDUCTION: '减收变体', EXTENSION: '扩展项' } as const;
+type CatalogFilter = 'ALL' | 'NEEDS_REVIEW' | 'PRICE_PENDING' | 'VARIANT' | 'KIND_SUGGESTED' | 'KIND_MANUAL' | ChargeItemKind;
 
 function ItemsTab() {
   const { currentUser, isAdmin } = useSession();
   const { toast } = useToast();
   const categories = useLiveQuery(() => db.chargeCategories.orderBy('sortOrder').toArray(), [], []) ?? [];
-  const items = useLiveQuery(() => db.treatmentItems.orderBy('sortOrder').toArray(), [], []) ?? [];
+  const items = useLiveQuery(async () => (await db.treatmentItems.toArray())
+    .sort((left, right) => left.sortOrder - right.sortOrder), [], []) ?? [];
   const [activeCategoryId, setActiveCategoryId] = useState('');
   const [categoryName, setCategoryName] = useState('');
   const [keywordInput, setKeywordInput] = useState('');
@@ -79,12 +99,43 @@ function ItemsTab() {
   const [categorySaving, setCategorySaving] = useState(false);
   const [categoryDeleteTarget, setCategoryDeleteTarget] = useState<ChargeCategory | null>(null);
   const [dragItemId, setDragItemId] = useState('');
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('ALL');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchKind, setBatchKind] = useState<ChargeItemKind | ''>('');
+  const [kindSavingId, setKindSavingId] = useState('');
+  const [batchSaving, setBatchSaving] = useState(false);
+  const [suggestionRunning, setSuggestionRunning] = useState(false);
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
+  const [batchTargetIds, setBatchTargetIds] = useState<string[]>([]);
+  const [rowKindTarget, setRowKindTarget] = useState<{ item: TreatmentItem; kind: ChargeItemKind } | null>(null);
+  const inventoryItems = useLiveQuery(() => db.inventoryItems.orderBy('name').toArray(), [], []) ?? [];
+  const importSummary = useLiveQuery(() => db.meta.get(`treatmentCatalog.${CHARGE_PRICE_BOOK_VERSION}`), []);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const activeCategory = categories.find((item) => item.id === activeCategoryId) ?? categories[0];
-  const rows = items.filter((item) => (activeCategory ? item.category === activeCategory.id : true)
-    && (!keyword.trim() || item.name.includes(keyword.trim()) || item.code.toLowerCase().includes(keyword.trim().toLowerCase())));
+  const globalReviewFilter = catalogFilter === 'NEEDS_REVIEW' || catalogFilter === 'PRICE_PENDING'
+    || catalogFilter === 'KIND_SUGGESTED' || catalogFilter === 'KIND_MANUAL' || catalogFilter === 'UNCONFIRMED';
+  const matchesCatalogFilter = (item: TreatmentItem): boolean => {
+    if (catalogFilter === 'ALL') return true;
+    if (catalogFilter === 'NEEDS_REVIEW') return item.reviewStatus === 'NEEDS_REVIEW';
+    if (catalogFilter === 'PRICE_PENDING') return item.reviewStatus === 'PRICE_PENDING';
+    if (catalogFilter === 'VARIANT') return item.pricingRole !== undefined && item.pricingRole !== 'BASE';
+    if (catalogFilter === 'KIND_SUGGESTED') return item.kindConfirmedBy === 'SYSTEM_RULE';
+    if (catalogFilter === 'KIND_MANUAL') return item.kindConfirmedBy === 'CLINIC_MANUAL';
+    return (item.kind ?? 'UNCONFIRMED') === catalogFilter;
+  };
+  const rows = items.filter((item) => (globalReviewFilter || catalogFilter === 'VARIANT' || catalogFilter === 'ALL' || activeCategory)
+    && (globalReviewFilter || catalogFilter === 'VARIANT' || catalogFilter === 'ALL' || !activeCategory || item.category === activeCategory.id)
+    && matchesCatalogFilter(item)
+    && (!keyword.trim() || item.name.toLowerCase().includes(keyword.trim().toLowerCase())
+      || item.code.toLowerCase().includes(keyword.trim().toLowerCase())
+      || item.officialCode?.toLowerCase().includes(keyword.trim().toLowerCase())));
+  const visibleSelectedIds = retainVisibleSelectedIds(selectedIds, rows.map((item) => item.id));
   const categoryById = useMemo(() => new Map(categories.map((item) => [item.id, item])), [categories]);
+  const summary = useMemo(() => {
+    try { return importSummary?.value ? JSON.parse(importSummary.value) as { imported?: number; preserved?: number; pendingPrice?: number; needsReview?: number; at?: string } : null; }
+    catch { return null; }
+  }, [importSummary]);
 
   async function addCategory(): Promise<void> {
     if (!currentUser) return;
@@ -141,6 +192,12 @@ function ItemsTab() {
       active: item.active,
       allowItemDiscount: item.allowItemDiscount !== false,
       allowOrderDiscount: item.allowOrderDiscount !== false,
+      allowMembershipDiscount: item.allowMembershipDiscount !== false,
+      kind: item.kind ?? 'UNCONFIRMED',
+      inventoryItemId: item.kind === 'CONSUMABLE' ? item.inventoryItemId ?? '' : '',
+      consumablePricingMode: item.kind === 'CONSUMABLE' ? item.consumablePricingMode ?? 'PURCHASE_COST' : 'PURCHASE_COST',
+      manualPriceReason: item.kind === 'CONSUMABLE' ? item.manualPriceReason ?? '' : '',
+      defaultQuantity: String(item.kind === 'CONSUMABLE' ? item.defaultQuantity ?? 1 : 1),
     });
     setFormOpen(true);
   }
@@ -152,6 +209,13 @@ function ItemsTab() {
     if (!draft.code.trim()) { toast('请填写项目编码', 'error'); return; }
     if (!draft.name.trim()) { toast('请填写项目名称', 'error'); return; }
     if (!Number.isFinite(price) || price < 0) { toast('单价需为不小于 0 的数字', 'error'); return; }
+    const defaultQuantity = Number(draft.defaultQuantity);
+    if (draft.kind === 'CONSUMABLE' && (!Number.isInteger(defaultQuantity) || defaultQuantity <= 0)) {
+      toast('耗材默认数量必须为正整数', 'error'); return;
+    }
+    if (draft.kind === 'CONSUMABLE' && draft.consumablePricingMode === 'MANUAL' && !draft.manualPriceReason.trim()) {
+      toast('耗材自主定价时请填写原因，便于审计', 'error'); return;
+    }
     setSaving(true);
     try {
       await saveTreatmentItem({
@@ -164,6 +228,12 @@ function ItemsTab() {
         active: draft.active,
         allowItemDiscount: draft.allowItemDiscount,
         allowOrderDiscount: draft.allowOrderDiscount,
+        allowMembershipDiscount: draft.allowMembershipDiscount,
+        kind: draft.kind,
+        inventoryItemId: draft.kind === 'CONSUMABLE' ? draft.inventoryItemId : undefined,
+        consumablePricingMode: draft.kind === 'CONSUMABLE' ? draft.consumablePricingMode : undefined,
+        manualPriceReason: draft.kind === 'CONSUMABLE' && draft.consumablePricingMode === 'MANUAL' ? draft.manualPriceReason : undefined,
+        defaultQuantity: draft.kind === 'CONSUMABLE' ? defaultQuantity : undefined,
       }, currentUser.id);
       toast(editing ? '已保存收费项目' : '已新增收费项目');
       setFormOpen(false);
@@ -174,7 +244,108 @@ function ItemsTab() {
     }
   }
 
-  async function toggleDiscount(item: TreatmentItem, field: 'allowItemDiscount' | 'allowOrderDiscount'): Promise<void> {
+  function clearSelection(): void {
+    setSelectedIds(new Set());
+    setBatchTargetIds([]);
+    setBatchKind('');
+  }
+
+  function changeCatalogFilter(next: CatalogFilter): void {
+    clearSelection();
+    setCatalogFilter(next);
+  }
+
+  function changeCategory(nextId: string): void {
+    clearSelection();
+    setActiveCategoryId(nextId);
+  }
+
+  function applyKeyword(nextKeyword: string): void {
+    clearSelection();
+    setKeyword(nextKeyword);
+  }
+
+  function toggleSelected(id: string): void {
+    setSelectedIds((before) => {
+      const next = new Set(before);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleVisibleSelected(): void {
+    setSelectedIds((before) => {
+      const next = new Set(before);
+      const allSelected = rows.length > 0 && rows.every((item) => next.has(item.id));
+      for (const item of rows) {
+        if (allSelected) next.delete(item.id); else next.add(item.id);
+      }
+      return next;
+    });
+  }
+
+  function requestRowKindChange(item: TreatmentItem, kind: ChargeItemKind): void {
+    if (!currentUser || kind === (item.kind ?? 'UNCONFIRMED')) return;
+    if (item.kind === 'CONSUMABLE' && kind !== 'CONSUMABLE' && item.inventoryItemId) {
+      setRowKindTarget({ item, kind });
+      return;
+    }
+    void changeRowKind(item, kind);
+  }
+
+  async function changeRowKind(item: TreatmentItem, kind: ChargeItemKind): Promise<void> {
+    if (!currentUser) return;
+    const sameSuggestion = kind === item.kind && item.kindConfirmedBy === 'SYSTEM_RULE';
+    if (kind === (item.kind ?? 'UNCONFIRMED') && !sameSuggestion) return;
+    setKindSavingId(item.id);
+    try {
+      await saveChargeKind(item.id, kind, currentUser.id, item.syncVersion);
+      toast(`已保存「${item.name}」的费用性质${kind === 'CONSUMABLE' ? '；三项折扣已关闭，请在编辑中核对库存关联' : ''}`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '费用性质保存失败', 'error');
+    } finally {
+      setKindSavingId('');
+    }
+  }
+
+  async function confirmBatchKind(): Promise<void> {
+    if (!currentUser || !batchKind) return;
+    const targets = batchTargetIds.map((id) => items.find((item) => item.id === id));
+    if (!targets.length || targets.some((item) => !item)) {
+      toast('所选项目已被删除或当前列表已变化，整批未保存；请刷新后重新勾选', 'error');
+      setBatchConfirmOpen(false);
+      clearSelection();
+      return;
+    }
+    setBatchSaving(true);
+    try {
+      const result = await saveChargeKinds(targets.map((item) => ({
+        id: item!.id, kind: batchKind, expectedSyncVersion: item!.syncVersion,
+      })), currentUser.id);
+      toast(`已确认 ${result.updated} 项费用性质${result.unchanged ? `，${result.unchanged} 项无需变更` : ''}`);
+      clearSelection();
+      setBatchConfirmOpen(false);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '批量保存失败，整批未修改', 'error');
+    } finally {
+      setBatchSaving(false);
+    }
+  }
+
+  async function runSystemSuggestions(): Promise<void> {
+    if (!currentUser) return;
+    setSuggestionRunning(true);
+    try {
+      const result = await applySystemChargeKindSuggestions(currentUser.id);
+      toast(`系统建议已更新 ${result.updated} 项；仍有 ${result.remaining} 项待确认，需人工判断`, result.updated ? 'success' : 'info');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '自动识别失败', 'error');
+    } finally {
+      setSuggestionRunning(false);
+    }
+  }
+
+  async function toggleDiscount(item: TreatmentItem, field: 'allowItemDiscount' | 'allowOrderDiscount' | 'allowMembershipDiscount'): Promise<void> {
     if (!currentUser) return;
     try {
       await setTreatmentItemDiscount(item.id, field, !(item[field] !== false), currentUser.id);
@@ -229,26 +400,30 @@ function ItemsTab() {
   }
 
   function exportCsv(): void {
-    const header = '项目名称,项目编码,单位,单价,分类,允许单项折扣,允许整单折扣';
+    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['项目名称', '项目编码', '单位', '当前售价', '分类', '费用性质', '复核状态', '允许单项折扣', '允许整单折扣', '允许会员折扣', '官方编码', '一级参考价', '二级参考价', '三级参考价', '计价角色', '计价说明', '除外内容'];
+    const reviewLabels = { OFFICIAL: '已核对官方', CLINIC_CUSTOM: '门诊项目', NEEDS_REVIEW: '待规范', PRICE_PENDING: '待定价' } as const;
     const lines = rows.map((item) => [
-      item.name, item.code, item.unit, item.price.toFixed(2),
-      categoryById.get(item.category)?.name ?? '', item.allowItemDiscount !== false ? '是' : '否',
-      item.allowOrderDiscount !== false ? '是' : '否',
-    ].join(','));
-    const csv = `\uFEFF${[header, ...lines].join('\r\n')}`;
+      item.name, item.code, item.unit, item.reviewStatus === 'PRICE_PENDING' ? '' : item.price.toFixed(2),
+      categoryById.get(item.category)?.name ?? '', KIND_LABELS[item.kind ?? 'UNCONFIRMED'], reviewLabels[item.reviewStatus ?? 'CLINIC_CUSTOM'],
+      item.allowItemDiscount !== false ? '是' : '否', item.allowOrderDiscount !== false ? '是' : '否', item.allowMembershipDiscount !== false ? '是' : '否',
+      item.officialCode, item.level1PriceFen !== undefined ? (item.level1PriceFen / 100).toFixed(2) : '',
+      item.level2PriceFen !== undefined ? (item.level2PriceFen / 100).toFixed(2) : '', item.level3PriceFen !== undefined ? (item.level3PriceFen / 100).toFixed(2) : '',
+      item.pricingRole ? ROLE_LABELS[item.pricingRole] : '', [item.pricingNote, item.addonText, item.extensionText].filter(Boolean).join('；'), item.exclusions,
+    ].map(escape).join(','));
+    const csv = `\uFEFF${[header.map(escape).join(','), ...lines].join('\r\n')}`;
     downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `收费项目-${todayLocal()}.csv`);
   }
 
   async function importCsv(file: File): Promise<void> {
     if (!currentUser) return;
     const text = await file.text();
-    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (!lines.length) { toast('文件中没有可导入的行', 'info'); return; }
-    const start = lines[0].includes('项目名称') ? 1 : 0;
+    const rows = parseCsv(text).map((cells) => cells.map((cell) => cell.trim()));
+    if (!rows.length) { toast('文件中没有可导入的行', 'info'); return; }
+    const start = rows[0][0] === '项目名称' ? 1 : 0;
     let created = 0;
     let skipped = 0;
-    for (let index = start; index < lines.length; index += 1) {
-      const cells = lines[index].split(',').map((cell) => cell.trim().replace(/^"|"$/g, ''));
+    for (const cells of rows.slice(start)) {
       const [name, code, unit, price, categoryLabel] = cells;
       const priceValue = Number(price);
       if (!name || !code || !Number.isFinite(priceValue)) { skipped += 1; continue; }
@@ -286,7 +461,7 @@ function ItemsTab() {
             onDrop={() => void dropCategory(category.id)}
           >
             <GripVertical size={13} className="charge-drag" />
-            <button type="button" className="charge-cat-name" onClick={() => setActiveCategoryId(category.id)}>
+            <button type="button" className="charge-cat-name" onClick={() => changeCategory(category.id)}>
               {category.name}
             </button>
             <span className="charge-cat-actions">
@@ -313,25 +488,61 @@ function ItemsTab() {
         </div>
         <div className="charge-toolbar-search">
           <input className="charge-search-input" value={keywordInput} placeholder="项目名称" onChange={(event) => setKeywordInput(event.target.value)} />
-          <Button size="sm" variant="primary" onClick={() => setKeyword(keywordInput)}>查询</Button>
-          <Button size="sm" onClick={() => { setKeywordInput(''); setKeyword(''); }}>重置</Button>
+          <Button size="sm" variant="primary" onClick={() => applyKeyword(keywordInput)}>查询</Button>
+          <Button size="sm" onClick={() => { setKeywordInput(''); applyKeyword(''); }}>重置</Button>
         </div>
       </div>
+      <div className="charge-catalog-filters">
+        <select className="select" aria-label="按收费性质或复核状态筛选" value={catalogFilter} onChange={(event) => changeCatalogFilter(event.target.value as CatalogFilter)}>
+          <option value="ALL">当前分类：全部项目</option>
+          <option value="NEEDS_REVIEW">全部待规范项目</option>
+          <option value="PRICE_PENDING">全部待定价项目</option>
+          <option value="UNCONFIRMED">全部待确认性质</option>
+          <option value="KIND_SUGGESTED">系统建议待人工确认</option>
+          <option value="KIND_MANUAL">已人工确认性质</option>
+          <option value="VARIANT">全部计价子项</option>
+          <option value="SERVICE">医疗服务</option>
+          <option value="CONSUMABLE">可另收耗材</option>
+          <option value="PRODUCT">个性化产品</option>
+          <option value="MEMBERSHIP">会员费用</option>
+          <option value="OTHER">其他收费</option>
+        </select>
+        <span className="charge-filter-count">{rows.length} 项</span>
+        <Button size="sm" icon={<Sparkles size={13} />} disabled={!isAdmin || suggestionRunning} loading={suggestionRunning} onClick={() => void runSystemSuggestions()}>重新识别性质</Button>
+        {visibleSelectedIds.size > 0 ? <div className="charge-kind-batchbar">
+          <span>已选 {visibleSelectedIds.size} 项</span>
+          <select className="select" aria-label="批量设置费用性质" value={batchKind} onChange={(event) => setBatchKind(event.target.value as ChargeItemKind)}>
+            <option value="">选择性质…</option>
+            {Object.entries(KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <Button size="sm" variant="primary" disabled={!batchKind} onClick={() => { setBatchTargetIds([...visibleSelectedIds]); setBatchConfirmOpen(true); }}>批量保存</Button>
+          <button type="button" className="charge-kind-clear" onClick={clearSelection}>取消选择</button>
+        </div> : null}
+        {summary ? <span className="charge-import-summary" title={summary.at ? `最近执行：${new Date(summary.at).toLocaleString()}` : undefined}>
+          新价目：新增 {summary.imported ?? 0}，匹配保留 {summary.preserved ?? 0}，待定价 {summary.pendingPrice ?? 0}，旧项目待规范 {summary.needsReview ?? 0}
+        </span> : null}
+      </div>
+      <div className="charge-policy-note">
+        医疗服务价格通常已含基本物耗，不得把消杀、印模材、充填材料等再次拆分收费；只有价目表“除外内容”及当地政策允许的耗材，才可按实际采购价零差率销售。
+      </div>
       <div className="charge-table-wrap">
-        <table className="charge-table">
+        <table className="charge-table charge-catalog-table">
           <thead>
             <tr>
+              <th className="charge-kind-check"><input type="checkbox" aria-label="全选当前列表项目" checked={rows.length > 0 && rows.every((item) => visibleSelectedIds.has(item.id))} onChange={toggleVisibleSelected} disabled={!isAdmin} /></th>
               <th className="charge-col-name">项目名称</th>
+              <th>费用性质 / 确认依据</th>
               <th>项目编码</th>
               <th className="charge-col-center">单位</th>
-              <th className="charge-col-center">单价（元）</th>
-              <th className="charge-col-center">允许单项折扣</th>
-              <th className="charge-col-center">允许整单折扣</th>
+              <th className="charge-col-center">当前售价（元）</th>
+              <th className="charge-col-center">单项折扣</th>
+              <th className="charge-col-center">整单折扣</th>
+              <th className="charge-col-center">会员折扣</th>
               <th className="charge-col-actions">操作</th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={7} className="charge-empty-cell">该分类下暂无收费项目</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={10} className="charge-empty-cell">当前筛选下暂无收费项目</td></tr>}
             {rows.map((item) => (
               <tr
                 key={item.id}
@@ -341,12 +552,46 @@ function ItemsTab() {
                 onDrop={() => void dropItem(item.id)}
                 className={item.active ? undefined : 'row-inactive'}
               >
+                <td className="charge-kind-check"><input type="checkbox" aria-label={`选择 ${item.name}`} checked={visibleSelectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} disabled={!isAdmin} /></td>
                 <td className="charge-col-name">
                   <span className="charge-row-name"><GripVertical size={12} className="charge-drag" />{item.name}</span>
+                  <span className="charge-item-status-line">
+                    {item.pricingRole && item.pricingRole !== 'BASE' ? <span>{ROLE_LABELS[item.pricingRole]}</span> : null}
+                    {item.reviewStatus === 'NEEDS_REVIEW' ? <span className="charge-review-warn">待规范</span> : null}
+                    {item.reviewStatus === 'PRICE_PENDING' ? <span className="charge-review-warn">待定价</span> : null}
+                  </span>
                 </td>
-                <td>{item.code}</td>
+                <td className="charge-kind-cell">
+                  <select
+                    className={`charge-kind-select kind-${(item.kind ?? 'UNCONFIRMED').toLowerCase()}`}
+                    aria-label={`${item.name}费用性质`}
+                    value={item.kind ?? 'UNCONFIRMED'}
+                    disabled={!isAdmin || !!kindSavingId}
+                    onChange={(event) => requestRowKindChange(item, event.target.value as ChargeItemKind)}
+                  >
+                    {Object.entries(KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                  <span className={`charge-kind-source ${item.kindConfirmedBy === 'CLINIC_MANUAL' ? 'manual' : item.kindConfirmedBy === 'SYSTEM_RULE' ? 'suggested' : ''}`}
+                    title={item.kindRuleReason || (item.kindConfirmedAt ? `确认时间：${new Date(item.kindConfirmedAt).toLocaleString()}` : '尚未确认，请人工选择')}>
+                    {kindSavingId === item.id ? '保存中…' : item.kindConfirmedBy === 'CLINIC_MANUAL'
+                      ? `人工确认${item.kindConfirmedAt ? ` · ${item.kindConfirmedAt.slice(0, 10)}` : ''}`
+                      : item.kindConfirmedBy === 'SYSTEM_RULE' ? '系统建议 · 待核对' : '未确认'}
+                    {item.kind === 'CONSUMABLE' && !item.inventoryItemId ? ' · 未关联库存' : ''}
+                  </span>
+                  {item.kindRuleReason ? <small className="charge-kind-reason">{item.kindRuleReason}</small> : null}
+                  {item.kindConfirmedBy === 'SYSTEM_RULE' && item.kind !== 'UNCONFIRMED' && isAdmin ? <button
+                    type="button" className="charge-kind-confirm" disabled={kindSavingId === item.id}
+                    onClick={() => void changeRowKind(item, item.kind!)}
+                  >核对并确认</button> : null}
+                </td>
+                <td title={item.officialCode && item.officialCode !== item.code ? `价目表编码：${item.officialCode}` : undefined}>
+                  {item.code}
+                  {item.officialCode && item.officialCode !== item.code ? <span className="charge-official-code">官方 {item.officialCode}</span> : null}
+                </td>
                 <td className="charge-col-center">{item.unit}</td>
-                <td className="charge-col-center">¥{item.price}</td>
+                <td className="charge-col-center">{item.reviewStatus === 'PRICE_PENDING'
+                  ? <span className="charge-price-pending" title={`旧目录参考价 ¥${item.price}，确认并保存后才可收费`}>待定价{item.price > 0 ? `（旧价 ¥${item.price}）` : ''}</span>
+                  : `¥${item.price}`}</td>
                 <td className="charge-col-center">
                   <button type="button" className={`charge-flag${item.allowItemDiscount !== false ? ' on' : ''}`} disabled={!isAdmin} aria-label="允许单项折扣" onClick={() => void toggleDiscount(item, 'allowItemDiscount')}>
                     {item.allowItemDiscount !== false ? <Check size={13} /> : <X size={13} />}
@@ -355,6 +600,11 @@ function ItemsTab() {
                 <td className="charge-col-center">
                   <button type="button" className={`charge-flag${item.allowOrderDiscount !== false ? ' on' : ''}`} disabled={!isAdmin} aria-label="允许整单折扣" onClick={() => void toggleDiscount(item, 'allowOrderDiscount')}>
                     {item.allowOrderDiscount !== false ? <Check size={13} /> : <X size={13} />}
+                  </button>
+                </td>
+                <td className="charge-col-center">
+                  <button type="button" className={`charge-flag${item.allowMembershipDiscount !== false ? ' on' : ''}`} disabled={!isAdmin} aria-label="允许会员折扣" onClick={() => void toggleDiscount(item, 'allowMembershipDiscount')}>
+                    {item.allowMembershipDiscount !== false ? <Check size={13} /> : <X size={13} />}
                   </button>
                 </td>
                 <td className="charge-col-actions">
@@ -368,7 +618,7 @@ function ItemsTab() {
       </div>
     </section>
 
-    <Modal open={formOpen} onClose={() => !saving && setFormOpen(false)} title={editing ? '编辑收费项目' : '新增项目'} width={520}
+    <Modal open={formOpen} onClose={() => !saving && setFormOpen(false)} title={editing ? '编辑收费项目' : '新增项目'} width={680}
       footer={<><Button onClick={() => setFormOpen(false)} disabled={saving}>取消</Button><Button variant="primary" onClick={submit} disabled={!isAdmin || saving} loading={saving}>保存</Button></>}>
       <div className="form-grid">
         <Field label="收费分类" required>
@@ -376,25 +626,72 @@ function ItemsTab() {
             {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
           </select>
         </Field>
-        <Field label="项目编码" required hint="门诊内唯一，如 EX001">
+        <Field label="项目编码" required hint="可使用医保或门诊编码；不同项目允许共用编码">
           <input className="input" value={draft.code} onChange={(event) => setDraft({ ...draft, code: event.target.value })} disabled={!isAdmin || saving} placeholder="如 EX001" />
         </Field>
         <Field label="项目名称" required className="form-span-2">
           <input className="input" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} disabled={!isAdmin || saving} placeholder="如 口腔检查费" />
         </Field>
-        <Field label="单价（元）" required>
+        <Field label="当前售价（元）" required hint={editing?.reviewStatus === 'PRICE_PENDING' ? '原表为市场调节价或未给数值；请填写门诊确认后的价格' : '后续可随时修改；不会覆盖历史账单'}>
           <input type="number" min={0} step="0.01" className="input" value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} disabled={!isAdmin || saving} />
         </Field>
-        <Field label="单位" hint="如 次 / 颗 / 项">
+        <Field label="单位" hint="如 次 / 颗 / 根管 / 件">
           <input className="input" value={draft.unit} onChange={(event) => setDraft({ ...draft, unit: event.target.value })} disabled={!isAdmin || saving} placeholder="次" />
         </Field>
-        <Field label="折扣规则" className="form-span-2">
+        <Field label="费用性质" required hint="旧品牌材料/义齿请由门诊核对后选择，系统不自动认定可另收">
+          <select className="select" value={draft.kind} onChange={(event) => {
+            const kind = event.target.value as ChargeItemKind;
+            setDraft({
+              ...draft, kind,
+              ...(kind === 'CONSUMABLE' && draft.kind !== 'CONSUMABLE' ? {
+                allowItemDiscount: false, allowOrderDiscount: false, allowMembershipDiscount: false,
+                inventoryItemId: '', consumablePricingMode: 'PURCHASE_COST', manualPriceReason: '', defaultQuantity: '1',
+              } : {}),
+            });
+          }}>
+            {Object.entries(KIND_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </Field>
+        {draft.kind === 'CONSUMABLE' ? <>
+          <Field label="关联库存物资" hint="收费生成应收时按数量出库；不关联则只收费、不扣库存">
+            <select className="select" value={draft.inventoryItemId} onChange={(event) => setDraft({ ...draft, inventoryItemId: event.target.value })}>
+              <option value="">不关联库存</option>
+              {inventoryItems.filter((item) => item.tenantId === (editing?.tenantId ?? TENANT_ID) && item.clinicId === (editing?.clinicId ?? CLINIC_ID) && item.active && !item.deletedAt).map((item) => <option key={item.id} value={item.id}>{item.name}（{item.specification || item.sku}，库存 {item.stock} {item.unit}）</option>)}
+            </select>
+          </Field>
+          <Field label="耗材定价方式">
+            <select className="select" value={draft.consumablePricingMode} onChange={(event) => setDraft({ ...draft, consumablePricingMode: event.target.value as 'PURCHASE_COST' | 'MANUAL' })}>
+              <option value="PURCHASE_COST">按实际采购价零差率</option>
+              <option value="MANUAL">门诊自主定价（需原因）</option>
+            </select>
+          </Field>
+          <Field label="默认数量" required hint="首次加入划价时使用，必须为正整数；仍可按本次实际用量修改">
+            <input type="number" min={1} step={1} className="input" value={draft.defaultQuantity} onChange={(event) => setDraft({ ...draft, defaultQuantity: event.target.value })} disabled={!isAdmin || saving} />
+          </Field>
+          {draft.consumablePricingMode === 'MANUAL' ? <Field label="自主定价原因" required className="form-span-2">
+            <input className="input" value={draft.manualPriceReason} onChange={(event) => setDraft({ ...draft, manualPriceReason: event.target.value })} placeholder="如：已核对除外内容及门诊定价授权" />
+          </Field> : <div className="form-span-2 charge-inline-hint">零差率耗材在划价时以当时可用批次采购价为准；未登记采购价将阻止提交，不会按 0 元出库。</div>}
+        </> : null}
+        <Field label="折扣与启用" className="form-span-2">
           <div className="charge-flag-fields">
             <label><input type="checkbox" checked={draft.allowItemDiscount} onChange={(event) => setDraft({ ...draft, allowItemDiscount: event.target.checked })} disabled={!isAdmin || saving} />允许单项折扣</label>
             <label><input type="checkbox" checked={draft.allowOrderDiscount} onChange={(event) => setDraft({ ...draft, allowOrderDiscount: event.target.checked })} disabled={!isAdmin || saving} />允许整单折扣</label>
+            <label><input type="checkbox" checked={draft.allowMembershipDiscount} onChange={(event) => setDraft({ ...draft, allowMembershipDiscount: event.target.checked })} disabled={!isAdmin || saving} />允许会员折扣</label>
             <label><input type="checkbox" checked={draft.active} onChange={(event) => setDraft({ ...draft, active: event.target.checked })} disabled={!isAdmin || saving} />启用（停用后划价不展示）</label>
           </div>
         </Field>
+        {editing?.priceBookVersion ? <Field label="官方价格档案" className="form-span-2">
+          <div className="charge-source-panel">
+            <div>来源：{editing.sourceSection} · Excel 第 {editing.sourceRow} 行{editing.pricingRole && editing.pricingRole !== 'BASE' ? ` · ${ROLE_LABELS[editing.pricingRole]}` : ''}</div>
+            <div>一级 {editing.level1PriceFen !== undefined ? `¥${(editing.level1PriceFen / 100).toFixed(2)}` : '未给数值'}；二级 {editing.level2PriceFen !== undefined ? `¥${(editing.level2PriceFen / 100).toFixed(2)}` : '—'}；三级 {editing.level3PriceFen !== undefined ? `¥${(editing.level3PriceFen / 100).toFixed(2)}` : '—'}</div>
+            {editing.exclusions ? <div className="charge-exclusion-text">除外内容：{editing.exclusions}（是否可另收仍须按当地政策与门诊确认）</div> : null}
+            {editing.priceComposition ? <div><strong>价格构成：</strong>{editing.priceComposition}</div> : null}
+            {editing.pricingNote ? <div><strong>计价说明：</strong>{editing.pricingNote}</div> : null}
+            {editing.addonText ? <div><strong>加收/减收：</strong>{editing.addonText}</div> : null}
+            {editing.extensionText ? <div><strong>扩展项：</strong>{editing.extensionText}</div> : null}
+            <div className="charge-source-disclaimer">以上为价目表参考信息，不替代当地医保、物价部门的正式解释。</div>
+          </div>
+        </Field> : null}
       </div>
     </Modal>
 
@@ -412,6 +709,39 @@ function ItemsTab() {
     <ConfirmDialog open={!!categoryDeleteTarget} title="删除收费分类" danger confirmText="删除" onConfirm={confirmCategoryDelete} onClose={() => setCategoryDeleteTarget(null)}>
       {categoryDeleteTarget ? (<>确定删除分类「<strong>{categoryDeleteTarget.name}</strong>」吗？分类下仍有收费项目时不允许删除。</>) : null}
     </ConfirmDialog>
+
+    <ConfirmDialog
+      open={!!rowKindTarget}
+      title="修改耗材收费性质"
+      confirmText="确认修改并解除库存关联"
+      loading={!!rowKindTarget && kindSavingId === rowKindTarget.item.id}
+      onClose={() => { if (!kindSavingId) setRowKindTarget(null); }}
+      onConfirm={async () => {
+        if (!rowKindTarget) return;
+        const target = rowKindTarget;
+        await changeRowKind(target.item, target.kind);
+        setRowKindTarget(null);
+      }}
+    >
+      {rowKindTarget ? <>
+        <p>将「{rowKindTarget.item.name}」改为「{KIND_LABELS[rowKindTarget.kind]}」后，会清除其库存关联、零差率/自主定价配置和默认出库数量。</p>
+        <p>之后收费不再扣减库存；已有账单、出库流水和历史成本不会被修改。</p>
+      </> : null}
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      open={batchConfirmOpen}
+      title="批量确认费用性质"
+      confirmText={`确认保存 ${batchTargetIds.length} 项`}
+      loading={batchSaving}
+      onClose={() => !batchSaving && setBatchConfirmOpen(false)}
+      onConfirm={confirmBatchKind}
+    >
+      <p>将已勾选的 <strong>{batchTargetIds.length}</strong> 项统一设为「<strong>{batchKind ? KIND_LABELS[batchKind] : ''}</strong>」，并记录操作人和审计日志。</p>
+      {batchKind === 'CONSUMABLE' ? <p>新转为耗材的项目会默认关闭单项、整单和会员折扣；不会自动关联库存或生成采购价，保存后请逐项编辑核对。</p> : null}
+      {batchKind && batchKind !== 'CONSUMABLE' ? <p>原耗材项目的库存关联和耗材定价配置会被清除，之后收费不再扣减库存；历史账单不受影响。</p> : null}
+      <p>若任一项目刚被其他窗口修改或删除，整批不会保存。</p>
+    </ConfirmDialog>
   </div>;
 }
 
@@ -419,8 +749,10 @@ function PackagesTab() {
   const { currentUser, isAdmin } = useSession();
   const { toast } = useToast();
   const packages = useLiveQuery(() => db.chargePackages.orderBy('sortOrder').toArray(), [], []) ?? [];
-  const items = useLiveQuery(() => db.treatmentItems.orderBy('sortOrder').toArray(), [], []) ?? [];
+  const items = useLiveQuery(async () => (await db.treatmentItems.toArray())
+    .sort((left, right) => left.sortOrder - right.sortOrder), [], []) ?? [];
   const categories = useLiveQuery(() => db.chargeCategories.orderBy('sortOrder').toArray(), [], []) ?? [];
+  const selectableItems = items.filter((item) => !item.pricingRole || item.pricingRole === 'BASE');
   const [activeId, setActiveId] = useState('');
   const [editing, setEditing] = useState<ChargePackage | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -584,7 +916,7 @@ function PackagesTab() {
           {draftLines.map((line, index) => (
             <div className="charge-package-line" key={`${line.itemId}-${index}`}>
               <select className="select" value={line.itemId} onChange={(event) => setDraftLines((before) => before.map((row, rowIndex) => rowIndex === index ? { ...row, itemId: event.target.value } : row))}>
-                {items.map((item) => <option key={item.id} value={item.id}>{categoryById.get(item.category)?.name ?? '未分类'} / {item.name}</option>)}
+                {selectableItems.map((item) => <option key={item.id} value={item.id}>{categoryById.get(item.category)?.name ?? '未分类'} / {item.name}</option>)}
               </select>
               <input className="input" type="number" min={1} step={1} value={line.quantity} onChange={(event) => setDraftLines((before) => before.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: Math.max(1, Number(event.target.value) || 1) } : row))} />
               <button type="button" className="charge-package-remove" onClick={() => setDraftLines((before) => before.filter((_, rowIndex) => rowIndex !== index))}><X size={14} /></button>

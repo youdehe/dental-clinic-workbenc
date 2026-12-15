@@ -34,6 +34,7 @@ const CATEGORIES: Array<{ value: InventoryCategory; label: string }> = [
 ];
 
 const categoryLabel = (category: InventoryCategory) => CATEGORIES.find((item) => item.value === category)?.label ?? category;
+const yuanToFen = (value: string): number | undefined => value.trim() === '' ? undefined : Math.round(Number(value) * 100);
 const movementBadge = (type: InventoryMovementType, label: string) => {
   if (type === 'IN') return <Badge tone="green">{label}</Badge>;
   if (type === 'OUT') return <Badge tone="orange">{label}</Badge>;
@@ -56,6 +57,7 @@ interface ScanProfileForm {
   manufacturer: string;
   approvalNo: string;
   location: string;
+  purchasePrice: string;
   lowStockThreshold: string;
   expiryWarnDays: string;
   trackBatch: boolean;
@@ -63,7 +65,7 @@ interface ScanProfileForm {
 
 const emptyScanProfile = (): ScanProfileForm => ({
   sku: '', barcode: '', name: '', category: 'MATERIAL', specification: '', unit: '',
-  brand: '', manufacturer: '', approvalNo: '', location: '', lowStockThreshold: '0',
+  brand: '', manufacturer: '', approvalNo: '', location: '', purchasePrice: '', lowStockThreshold: '0',
   expiryWarnDays: String(DEFAULT_EXPIRY_WARN_DAYS), trackBatch: false,
 });
 
@@ -91,6 +93,7 @@ interface ItemForm {
   approvalNo: string;
   location: string;
   supplier: string;
+  purchasePrice: string;
   note: string;
 }
 
@@ -98,7 +101,7 @@ const emptyForm = (): ItemForm => ({
   sku: '', barcode: '', name: '', category: 'CONSUMABLE', specification: '', brand: '', unit: '件',
   initialStock: '0', lowStockThreshold: '0', upperStockThreshold: '0',
   expiryWarnDays: String(DEFAULT_EXPIRY_WARN_DAYS), trackBatch: false,
-  manufacturer: '', approvalNo: '', location: '', supplier: '', note: '',
+  manufacturer: '', approvalNo: '', location: '', supplier: '', purchasePrice: '', note: '',
 });
 
 export default function InventoryPage() {
@@ -128,6 +131,7 @@ export default function InventoryPage() {
   const [producedAt, setProducedAt] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [batchSupplier, setBatchSupplier] = useState('');
+  const [unitCost, setUnitCost] = useState('');
   const [documentNo, setDocumentNo] = useState('');
   const [selectedBatchId, setSelectedBatchId] = useState('');
   const [patientId, setPatientId] = useState<string | undefined>(undefined);
@@ -144,6 +148,7 @@ export default function InventoryPage() {
   const [scanProducedAt, setScanProducedAt] = useState('');
   const [scanExpiry, setScanExpiry] = useState('');
   const [scanSupplier, setScanSupplier] = useState('');
+  const [scanUnitCost, setScanUnitCost] = useState('');
   const [scanDocumentNo, setScanDocumentNo] = useState('');
   const [scanNote, setScanNote] = useState('');
   const [scanMatch, setScanMatch] = useState<ScanLookupResult | null>(null);
@@ -314,6 +319,7 @@ export default function InventoryPage() {
       approvalNo: item.approvalNo ?? '',
       location: item.location ?? '',
       supplier: item.supplier ?? '',
+      purchasePrice: item.purchasePriceFen !== undefined ? String(item.purchasePriceFen / 100) : '',
       note: item.note ?? '',
     });
     setItemError(null);
@@ -322,6 +328,11 @@ export default function InventoryPage() {
 
   async function submitItem() {
     if (!currentUser) return;
+    const purchasePriceFen = yuanToFen(itemForm.purchasePrice);
+    if (purchasePriceFen !== undefined && (!Number.isFinite(purchasePriceFen) || purchasePriceFen < 0)) {
+      setItemError('采购参考价需为不小于 0 的数字；不清楚时可留空。');
+      return;
+    }
     setSaving(true);
     setItemError(null);
     try {
@@ -342,6 +353,7 @@ export default function InventoryPage() {
         approvalNo: itemForm.approvalNo,
         location: itemForm.location,
         supplier: itemForm.supplier,
+        purchasePriceFen: purchasePriceFen ?? null,
         note: itemForm.note,
         initialStock: itemForm.id ? undefined : Number(itemForm.initialStock || 0),
       }, currentUser.id);
@@ -364,6 +376,7 @@ export default function InventoryPage() {
     setProducedAt('');
     setExpiryDate('');
     setBatchSupplier(item.supplier ?? '');
+    setUnitCost(type === 'IN' && item.purchasePriceFen !== undefined ? String(item.purchasePriceFen / 100) : '');
     setDocumentNo('');
     setSelectedBatchId(batch?.id ?? '');
     setPatientId(undefined);
@@ -378,6 +391,11 @@ export default function InventoryPage() {
     if (movementType === 'ADJUST' && !movementConfirm && Math.abs(variance) >= 10 && Math.abs(variance) >= movementItem.stock * 0.5) {
       setMovementConfirm(true);
       setMovementError(`本次盘点将把库存从 ${movementItem.stock} 调整为 ${target}（差异 ${variance > 0 ? '+' : ''}${variance}），请确认无误后再次点击「登记」。`);
+      return;
+    }
+    const inputUnitCost = yuanToFen(unitCost);
+    if (inputUnitCost !== undefined && (!Number.isFinite(inputUnitCost) || inputUnitCost < 0)) {
+      setMovementError('采购单价或出库成本需为不小于 0 的数字；不清楚时可留空。');
       return;
     }
     if (movementType === 'IN' && movementItem.trackBatch && (!batchNo.trim() || !expiryDate)) {
@@ -397,6 +415,7 @@ export default function InventoryPage() {
         producedAt: movementType === 'IN' ? producedAt : undefined,
         expiryDate: movementType === 'IN' ? expiryDate : undefined,
         supplier: movementType === 'IN' ? batchSupplier : undefined,
+        unitCostFen: movementType === 'IN' ? inputUnitCost : undefined,
         documentNo,
         patientId: movementType === 'OUT' ? patientId : undefined,
         batchId: movementType === 'OUT' || movementType === 'SCRAP' ? (selectedBatchId || undefined) : undefined,
@@ -427,6 +446,7 @@ export default function InventoryPage() {
     setScanProducedAt('');
     setScanExpiry('');
     setScanSupplier('');
+    setScanUnitCost('');
     setScanDocumentNo('');
     setScanNote('');
     setScanMatch(null);
@@ -454,6 +474,7 @@ export default function InventoryPage() {
       manufacturer: firstText(item?.manufacturer, material?.manufacturer, material?.brand),
       approvalNo: firstText(item?.approvalNo, material?.approvalNo),
       location: item?.location ?? '',
+      purchasePrice: item?.purchasePriceFen !== undefined ? String(item.purchasePriceFen / 100) : '',
       lowStockThreshold: String(item?.lowStockThreshold ?? 0),
       expiryWarnDays: String(item?.expiryWarnDays ?? DEFAULT_EXPIRY_WARN_DAYS),
       trackBatch: item?.trackBatch ?? material?.category === 'MEDICINE',
@@ -461,6 +482,9 @@ export default function InventoryPage() {
     setScanBatchNo(match.batch?.batchNo ?? '');
     setScanExpiry(match.batch?.expiryDate ?? '');
     setScanSupplier(firstText(item?.supplier, material?.supplier, match.batch?.supplier));
+    setScanUnitCost(match.batch?.purchasePriceFen !== undefined
+      ? String(match.batch.purchasePriceFen / 100)
+      : item?.purchasePriceFen !== undefined ? String(item.purchasePriceFen / 100) : '');
     setScanCandidates([]);
     setScanError(null);
   }
@@ -525,6 +549,11 @@ export default function InventoryPage() {
       setScanError('入库数量必须大于 0。');
       return;
     }
+    const purchasePriceFen = yuanToFen(scanUnitCost || scanProfile.purchasePrice);
+    if (purchasePriceFen !== undefined && (!Number.isFinite(purchasePriceFen) || purchasePriceFen < 0)) {
+      setScanError('采购单价需为不小于 0 的数字；不清楚可留空。');
+      return;
+    }
     if (scanTrackBatch && (!scanBatchNo.trim() || !scanExpiry)) {
       setScanError('该物资按批号管理，请填写本次批号和有效期。');
       return;
@@ -548,6 +577,7 @@ export default function InventoryPage() {
         manufacturer: scanProfile.manufacturer,
         approvalNo: scanProfile.approvalNo,
         location: scanProfile.location,
+        purchasePriceFen,
         lowStockThreshold: Number(scanProfile.lowStockThreshold || 0),
         expiryWarnDays: Number(scanProfile.expiryWarnDays || DEFAULT_EXPIRY_WARN_DAYS),
         trackBatch: scanProfile.trackBatch,
@@ -1019,6 +1049,9 @@ export default function InventoryPage() {
           {!itemForm.id && <Field label="期初库存"><input className="input" type="number" min="0" step="0.001" value={itemForm.initialStock} onChange={(e) => setItemForm({ ...itemForm, initialStock: e.target.value })} /></Field>}
           <Field label="存放库位"><input className="input" value={itemForm.location} onChange={(e) => setItemForm({ ...itemForm, location: e.target.value })} placeholder="如 一楼耗材柜 A02" /></Field>
           <Field label="默认供货者"><input className="input" value={itemForm.supplier} onChange={(e) => setItemForm({ ...itemForm, supplier: e.target.value })} /></Field>
+          <Field label="采购参考价（元 / 基本单位）" hint="仅作未知批次成本时的回退参考；实际成本以每次入库单价为准，不向患者公开。">
+            <input className="input" type="number" min="0" step="0.0001" value={itemForm.purchasePrice} onChange={(e) => setItemForm({ ...itemForm, purchasePrice: e.target.value })} placeholder="未知可留空" />
+          </Field>
           <Field label="批号管理" className="form-span-2" hint="开启后入库必须登记批号与有效期，出库按近效期先出自动扣减批次。">
             <label className="checkbox-line">
               <input type="checkbox" checked={itemForm.trackBatch} onChange={(e) => setItemForm({ ...itemForm, trackBatch: e.target.checked })} />
@@ -1063,6 +1096,9 @@ export default function InventoryPage() {
               </Field>
               <Field label="生产日期"><DateTimePicker className="input" trigger="input" value={producedAt} onChange={(next) => setProducedAt(next)} /></Field>
               <Field label="供货者"><input className="input" value={batchSupplier} onChange={(e) => setBatchSupplier(e.target.value)} placeholder="随货同行单上的供货企业" /></Field>
+              <Field label="本次采购单价（元 / 基本单位）" hint="写入本次批次成本；不清楚可留空，不会按 0 元处理。">
+                <input className="input" type="number" min="0" step="0.0001" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} placeholder="如 12.50" />
+              </Field>
             </>
           )}
 
@@ -1235,6 +1271,9 @@ export default function InventoryPage() {
                 </Field>
                 <Field label="本次供货者" hint="默认带出档案供货者，可按本次随货同行单修改。">
                   <input className="input" value={scanSupplier} onChange={(event) => setScanSupplier(event.target.value)} placeholder="供货企业名称" />
+                </Field>
+                <Field label="本次采购单价（元 / 基本单位）" hint="写入本次入库批次；未知可留空，不按 0 元计成本。">
+                  <input className="input" type="number" min="0" step="0.0001" value={scanUnitCost} onChange={(event) => setScanUnitCost(event.target.value)} placeholder="如 12.50" />
                 </Field>
                 <Field label="入库备注" className="form-span-2">
                   <textarea className="textarea" rows={2} value={scanNote} onChange={(event) => setScanNote(event.target.value)} placeholder="可选，如采购退货、调拨入库、验收情况等" />

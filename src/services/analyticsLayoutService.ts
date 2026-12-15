@@ -50,6 +50,7 @@ export const ANALYTICS_MODULES: Record<AnalyticsLayoutView, AnalyticsModuleDefin
   ],
   overview: [
     { id: 'overview-metrics', label: '核心指标', description: '应收、实际收款、现金流、预约与牙椅指标', defaultWidth: 'full', widths: FULL_WIDTH, defaultHeight: 4, heightByBreakpoint: { md: 7, sm: 11 }, minHeight: 4 },
+    { id: 'management-diagnostics', label: '经营诊断与行动建议', description: '预约、复诊、椅位、治疗收入和回款的本店环比与异常核查', defaultWidth: 'full', widths: FULL_WIDTH, defaultHeight: 11, minHeight: 9 },
     { id: 'appointment-insight', label: '预约与随访', description: '应诊、完成、到院、取消及随访提醒', defaultWidth: 'third', defaultHeight: 9, minWidth: 4, minHeight: 7 },
     { id: 'lab-insight', label: '技加工交付', description: '准时率、在制、返工与逾期加工单', defaultWidth: 'third', defaultHeight: 9, minWidth: 4, minHeight: 7 },
     { id: 'inventory-insight', label: '库存与效期', description: '出库、报损、过期及临期批次', defaultWidth: 'third', defaultHeight: 9, minWidth: 4, minHeight: 7 },
@@ -62,6 +63,7 @@ export const ANALYTICS_MODULES: Record<AnalyticsLayoutView, AnalyticsModuleDefin
     { id: 'finance-trend', label: '收支趋势', description: '按实际收付款日期逐日汇总', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'finance-income-category', label: '收入构成', description: '按收入分类汇总实际收款', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'finance-project-category', label: '项目构成', description: '按应收项目分类汇总', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
+    { id: 'finance-charge-kinds', label: '技耗品构成', description: '按医疗服务、可另收耗材和产品汇总折后应收', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'finance-membership', label: '会员构成', description: '有效、过期与未开卡患者', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'finance-top-projects', label: '高应收项目', description: '按应收金额排列的前 7 个项目', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'finance-payment-methods', label: '支付方式', description: '按实际收入流水汇总支付渠道', defaultWidth: 'half', defaultHeight: 10, minWidth: 4, minHeight: 8 },
@@ -72,6 +74,8 @@ export const ANALYTICS_MODULES: Record<AnalyticsLayoutView, AnalyticsModuleDefin
     { id: 'chair-utilization', label: '牙椅使用情况', description: '排班工位开放与预约占用工时', defaultWidth: 'full', widths: FULL_WIDTH, defaultHeight: 17, minHeight: 12 },
     { id: 'patient-visit-trend', label: '就诊与建档趋势', description: '按预约日期和建档时间逐日汇总', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'patient-status', label: '就诊状态分布', description: '含取消的预约状态计数', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
+    { id: 'visit-structure', label: '初复诊结构', description: '初诊、复诊、急诊和牙周复查人次及环比', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
+    { id: 'patient-age', label: '患者年龄构成', description: '在册患者各年龄段人数与占比，未知年龄单独统计', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'patient-tags', label: '患者标签分布', description: '在册患者标签计数，取前 6 项', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'inventory-alerts', label: '库存预警', description: '低于预警线的启用耗材', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'inventory-outbound', label: '区间耗材出库', description: '按物资和单位汇总出库数量', defaultWidth: 'half', defaultHeight: 12, minWidth: 4, minHeight: 9 },
@@ -81,6 +85,8 @@ export const ANALYTICS_MODULES: Record<AnalyticsLayoutView, AnalyticsModuleDefin
     { id: 'quality-metrics', label: '质量核心指标', description: '牙周检查、报告、位点与医生绩效摘要', defaultWidth: 'full', widths: FULL_WIDTH, defaultHeight: 4, heightByBreakpoint: { md: 7, sm: 11 }, minHeight: 4 },
     { id: 'quality-clinical', label: '牙周临床质量汇总', description: '确认检查的位点、BOP、PPD 统计', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
     { id: 'quality-workload', label: '医生工作量', description: '完成就诊、牙周检查与已发布报告', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
+    { id: 'quality-disinfection', label: '消毒供应质量', description: '真实灭菌批次、异常监测、放行与患者器械包使用追溯', defaultWidth: 'half', defaultHeight: 11, minWidth: 4, minHeight: 9 },
+    { id: 'doctor-efficiency', label: '医生区间效率', description: '所选区间的排班工时、预约完成、初复诊和收费归属', defaultWidth: 'full', widths: FULL_WIDTH, defaultHeight: 13, minHeight: 9 },
     { id: 'quality-performance', label: '本月绩效', description: '按医生归集接诊、检查、应收与欠费', defaultWidth: 'full', widths: FULL_WIDTH, defaultHeight: 13, minHeight: 9 },
   ],
 };

@@ -21,6 +21,16 @@ export const TREATMENT_CATEGORIES: TreatmentCategoryDef[] = [
   { key: 'removable', name: '活动修复费' },
   { key: 'porcelain', name: '固定烤瓷牙' },
   { key: 'zirconia', name: '全瓷类' },
+  { key: 'implant-service', name: '口腔种植类医疗服务项目' },
+  { key: 'implant-material', name: '种植材料' },
+  { key: 'whitening', name: '美白' },
+  { key: 'aesthetic', name: '微创美学' },
+  { key: 'orthodontic', name: '正畸费' },
+  { key: 'orthodontic-material', name: '正畸耗材' },
+  { key: 'surgery', name: '手术费' },
+  { key: 'anesthesia', name: '麻醉费' },
+  { key: 'radiology', name: '放射费' },
+  { key: 'consumable', name: '常用耗材费' },
 ];
 
 export const TREATMENT_CATEGORY_NAME: Record<string, string> = TREATMENT_CATEGORIES.reduce(
@@ -34,6 +44,8 @@ export interface DefaultTreatmentItem {
   name: string;
   price: number;
   unit: string;
+  /** Excel 原始行号，仅用于默认目录导入与核对。 */
+  sourceRow?: number;
 }
 
 /** 首次启动写入的默认收费项目；门诊可在「设置 → 收费项目」中增改停用，删除后不自动恢复。 */
@@ -48,6 +60,13 @@ export const DEFAULT_TREATMENT_ITEMS: DefaultTreatmentItem[] = [
 export const DEFAULT_CHARGE_METHODS = ['银行卡', '支付宝', '微信', '现金', '医保', '其他'];
 
 /** 默认组合收费：基础收费 = 口腔检查费 + 普通门诊诊查费。 */
-export const DEFAULT_CHARGE_PACKAGES: Array<{ name: string; codes: string[] }> = [
-  { name: '基础收费', codes: ['EX001', 'EX002'] },
+export const DEFAULT_CHARGE_PACKAGES: Array<{ name: string; itemNames: string[] }> = [
+  { name: '基础收费', itemNames: ['口腔检查费', '门诊诊查费（普通门诊）'] },
+  // 仅作为可编辑的快捷清单：数量均为1，医生须按实际牙位、根管、就诊次数和耗材调整。
+  { name: '普通拔牙（单牙，含局麻）', itemNames: ['牙拔除费', '局部麻醉费（局部浸润麻醉）'] },
+  { name: '根管治疗（单根管）', itemNames: ['根管预备费', '根管冲洗费', '根管充填费'] },
+  { name: '树脂充填（单牙）', itemNames: ['牙体缺损直接粘接修复费'] },
+  { name: '窝沟封闭（单牙）', itemNames: ['窝沟封闭费'] },
+  { name: '全瓷冠修复（单颗）', itemNames: ['修复体固定修复费', '爱尔创全瓷牙'] },
+  { name: '洁治（全口）', itemNames: ['超声波洁牙'] },
 ];

@@ -1,9 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowUpRight, CircleHelp, Scale, WalletCards } from 'lucide-react';
+import { ArrowUpRight, CalendarCheck2, CircleHelp, Scale, UserPlus, Wallet, WalletCards } from 'lucide-react';
 import type { VisitType } from '@/domain/types';
 import { VISIT_TYPE_LABELS } from '@/domain/labels';
 import { formatMoneyFen } from '@/services/financeService';
+import { todayLocal } from '@/services/id';
+import { useElementSize } from '@/hooks/useElementSize';
 import type { AnnualOperationsSummary, AnnualMonthPoint } from '@/services/annualOperationsService';
 import type { AnalyticsResponsiveLayouts } from '@/services/analyticsLayoutService';
 import { AnalyticsGridCanvas } from '@/components/AnalyticsGridCanvas';
@@ -22,7 +24,7 @@ const COLORS = {
   hygiene: '#4b9edb',
   firstVisitBar: '#4f9bd7',
   followUpBar: '#ed8b3d',
-  repeatLine: '#929da5',
+  repeatLine: '#1aa391',
 };
 const VISIT_COLORS: Record<VisitType, string> = {
   NEW: COLORS.new,
@@ -96,7 +98,7 @@ export function AnnualOperationsOverview({ year, yearOptions, onYearChange, summ
           <div className="annual-revenue-value">{revenue.value}<small>{revenue.unit}</small></div>
           <div className="annual-revenue-exact">{formatMoneyFen(summary.totals.billedFen)} 元</div>
           <div className="annual-revenue-split">
-            <div><span>已收（单据快照）</span><strong>{formatMoneyFen(summary.totals.billReceivedFen)}</strong></div>
+            <div><span>已核销（含券，单据快照）</span><strong>{formatMoneyFen(summary.totals.billReceivedFen)}</strong></div>
             <div><span>未收余额</span><strong className={summary.totals.outstandingFen ? 'text-orange' : ''}>{formatMoneyFen(summary.totals.outstandingFen)}</strong></div>
           </div>
           <Button variant="ghost" size="sm" className="annual-revenue-link" onClick={() => navigate('/finance')}>
@@ -132,25 +134,34 @@ export function AnnualOperationsOverview({ year, yearOptions, onYearChange, summ
     <Card {...layoutProps('annual-flow', 'annual', 'annual-flow-card')}>
       <div className="card-header">
         <div>
-          <div className="card-title">就诊与再消费</div>
-          <span className="card-extra">初诊、复诊按预约日期；再消费按实际患者收款日期去重统计</span>
-        </div>
-        <div className="annual-flow-head-badges">
-          <Badge tone="blue">初诊 {summary.visitsByType.NEW}</Badge>
-          <Badge tone="orange">复诊 {summary.visitsByType.FOLLOW_UP}</Badge>
-          <Badge tone="green">再消费 {summary.totals.repeatPatientCount} 人</Badge>
+          <div className="card-title">建档、复诊与再消费</div>
+          <span className="card-extra">建档按创建日期；复诊按预约日期且不含取消；再消费按实际患者收款日期去重</span>
         </div>
       </div>
       <div className="card-body">
-        {summary.totals.visitCount + summary.totals.incomeFen > 0
+        <div className="annual-flow-stats">
+          <div className="annual-flow-stat is-new">
+            <span className="annual-flow-stat-icon"><UserPlus size={15} /></span>
+            <div className="annual-flow-stat-main"><span className="annual-flow-stat-label"><span className="label-full">建档人数</span><span className="label-short">建档</span></span><strong>{summary.totals.newPatientCount}<small>人</small></strong></div>
+          </div>
+          <div className="annual-flow-stat is-follow">
+            <span className="annual-flow-stat-icon"><CalendarCheck2 size={15} /></span>
+            <div className="annual-flow-stat-main"><span className="annual-flow-stat-label"><span className="label-full">复诊人次</span><span className="label-short">复诊</span></span><strong>{summary.visitsByType.FOLLOW_UP}<small>人次</small></strong></div>
+          </div>
+          <div className="annual-flow-stat is-repeat">
+            <span className="annual-flow-stat-icon"><Wallet size={15} /></span>
+            <div className="annual-flow-stat-main"><span className="annual-flow-stat-label"><span className="label-full">再消费人数</span><span className="label-short">再消费</span></span><strong>{summary.totals.repeatPatientCount}<small>人</small></strong></div>
+          </div>
+        </div>
+        {summary.totals.newPatientCount + summary.totals.visitCount + summary.totals.incomeFen > 0
           ? <>
             <VisitRepeatChart months={summary.months} />
             <div className="annual-flow-note">
               <CircleHelp size={13} />
-              <span>左轴为初诊/复诊人次，右轴为再消费患者人数。再消费指本次收款日前已有有效患者收款、当月再次收款；同一患者同月多笔收款只计 1 人，全年人数另按患者去重。首次付款、当天多笔付款及无患者关联的手工流水不计。</span>
+              <span>左轴为建档人数和复诊人次，右轴为再消费患者人数。建档排除已删除、已合并档案；复诊不含取消，急诊、牙周复查仍可在下方就诊分析查看。再消费指本次收款日前已有有效患者收款、当月再次收款；同一患者同月多笔收款只计 1 人，全年人数另按患者去重。首次付款、当天首笔付款及无患者关联的手工流水不计。</span>
             </div>
           </>
-          : <EmptyState compact title="本年度暂无可绘制的就诊或收款数据" description="建立预约、完成就诊或登记患者收款后，这里会按真实月份生成图表，不使用演示曲线。" />}
+          : <EmptyState compact title="本年度暂无可绘制的建档、复诊或收款数据" description="建立患者档案、预约复诊或登记患者收款后，这里会按真实月份生成图表，不使用演示曲线。" action={<Button size="sm" onClick={() => navigate('/patients')}>去建立档案</Button>} />}
       </div>
     </Card>
 
@@ -260,6 +271,7 @@ function ChartLegend({ items }: { items: Array<{ name: string; color: string; da
 }
 
 function BusinessLineChart({ months, unit }: { months: AnnualMonthPoint[]; unit: '元' | '万元' }) {
+  const [stageRef, stageSize] = useElementSize<HTMLDivElement>();
   const series = [
     { name: '应收开单', color: COLORS.billed, values: months.map((item) => item.billedFen) },
     { name: '实际收款', color: COLORS.received, values: months.map((item) => item.incomeFen) },
@@ -267,9 +279,9 @@ function BusinessLineChart({ months, unit }: { months: AnnualMonthPoint[]; unit:
     { name: '净现金流', color: COLORS.net, values: months.map((item) => item.netCashFen), dashed: true },
     { name: '应收未收', color: COLORS.outstanding, values: months.map((item) => item.outstandingFen) },
   ];
-  const width = 860;
-  const height = 310;
-  const pad = { top: 20, right: 20, bottom: 34, left: 62 };
+  const width = Math.max(1, Math.round(stageSize.width) || 860);
+  const height = Math.max(120, Math.round(stageSize.height) || 310);
+  const pad = { top: 20, right: 20, bottom: 34, left: width < 480 ? 48 : 62 };
   const innerWidth = width - pad.left - pad.right;
   const innerHeight = height - pad.top - pad.bottom;
   const allValues = series.flatMap((item) => item.values);
@@ -280,15 +292,19 @@ function BusinessLineChart({ months, unit }: { months: AnnualMonthPoint[]; unit:
   const x = (index: number) => pad.left + innerWidth / 11 * index;
   const y = (fen: number) => pad.top + (max - fen) / range * innerHeight;
   const ticks = Array.from({ length: 5 }, (_, index) => max - range / 4 * index);
+  const monthLabelStep = width < 520 ? 3 : width < 760 ? 2 : 1;
 
   return <div className="annual-line-wrap">
     <ChartLegend items={series} />
+    <div className="annual-chart-stage" ref={stageRef}>
     <svg className="annual-line-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="年度应收、实际收款、实际支出、净现金流和应收未收月度趋势">
       {ticks.map((tick, index) => <g key={index}>
         <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} className={Math.abs(tick) < 1 ? 'annual-zero-line' : 'chart-grid-line'} />
         <text x={pad.left - 9} y={y(tick) + 3} textAnchor="end" className="chart-axis-label">{axisMoneyFen(tick, unit)}</text>
       </g>)}
-      {months.map((month, index) => <text key={month.key} x={x(index)} y={height - 9} textAnchor="middle" className="chart-axis-label">{month.label}</text>)}
+      {months.map((month, index) => ((index % monthLabelStep === 0 || index === months.length - 1)
+        ? <text key={month.key} x={x(index)} y={height - 9} textAnchor="middle" className="chart-axis-label">{month.label}</text>
+        : null))}
       {series.map((item) => <g key={item.name}>
         <polyline
           points={item.values.map((value, index) => `${x(index)},${y(value)}`).join(' ')}
@@ -304,78 +320,119 @@ function BusinessLineChart({ months, unit }: { months: AnnualMonthPoint[]; unit:
         </rect>
       </g>)}
     </svg>
+    </div>
   </div>;
 
   function monthKey(index: number) { return months[index]?.key ?? index; }
 }
 
 function VisitRepeatChart({ months }: { months: AnnualMonthPoint[] }) {
-  const width = 1120;
-  const height = 390;
-  const pad = { top: 34, right: 54, bottom: 48, left: 52 };
+  const [hover, setHover] = useState<number | null>(null);
+  const [stageRef, stageSize] = useElementSize<HTMLDivElement>();
+  const width = Math.max(1, Math.round(stageSize.width) || 1120);
+  const height = Math.max(100, Math.round(stageSize.height) || 390);
+  const compact = height < 280;
+  const pad = { top: compact ? 24 : 34, right: width < 560 ? 36 : 54, bottom: compact ? 34 : 48, left: width < 560 ? 38 : 52 };
   const innerWidth = width - pad.left - pad.right;
   const innerHeight = height - pad.top - pad.bottom;
-  const leftMax = niceCountMax(Math.max(1, ...months.flatMap((month) => [month.visits.NEW, month.visits.FOLLOW_UP])));
+  const baseline = pad.top + innerHeight;
+  const leftMax = niceCountMax(Math.max(1, ...months.flatMap((month) => [month.newPatients, month.visits.FOLLOW_UP])));
   const rightMax = niceCountMax(Math.max(1, ...months.map((month) => month.repeatPatients)));
-  const yLeft = (value: number) => pad.top + innerHeight - value / leftMax * innerHeight;
-  const yRight = (value: number) => pad.top + innerHeight - value / rightMax * innerHeight;
+  const yLeft = (value: number) => baseline - value / leftMax * innerHeight;
+  const yRight = (value: number) => baseline - value / rightMax * innerHeight;
   const step = innerWidth / 12;
-  const groupWidth = Math.min(50, step * 0.48);
-  const barWidth = Math.max(8, Math.min(22, groupWidth * 0.4));
+  const barWidth = Math.max(3, Math.min(22, step * 0.28));
+  const barGap = Math.max(1, Math.min(2, step * 0.06));
+  const showValues = width >= 620;
+  const monthLabelStep = width < 380 ? 3 : width < 620 ? 2 : 1;
   const points = months.map((month, index) => ({
     x: pad.left + step * (index + 0.5),
     y: yRight(month.repeatPatients),
   }));
+  const currentKey = todayLocal().slice(0, 7);
+  const active = hover == null ? null : months[hover];
+  const areaPath = `M${points[0].x},${baseline} L${points.map((point) => `${point.x},${point.y}`).join(' L')} L${points[points.length - 1].x},${baseline} Z`;
 
   return <div className="annual-flow-chart-wrap">
-    <svg className="annual-flow-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="年度每月初诊和复诊人次双柱图，以及再消费患者人数折线图；左右轴均为人数">
-      {[0, 1, 2, 3, 4].map((index) => {
-        const leftValue = leftMax / 4 * index;
-        const rightValue = rightMax / 4 * index;
-        const y = yLeft(leftValue);
-        return <g key={index}>
-          <line x1={pad.left} x2={width - pad.right} y1={y} y2={y} className={index === 0 ? 'annual-zero-line' : 'chart-grid-line'} />
-          <text x={pad.left - 11} y={y + 4} textAnchor="end" className="chart-axis-label">{Math.round(leftValue)}</text>
-          <text x={width - pad.right + 11} y={y + 4} textAnchor="start" className="chart-axis-label">{Math.round(rightValue)}</text>
-        </g>;
-      })}
-      <text x={pad.left} y={16} textAnchor="start" className="annual-flow-axis-title">人次</text>
-      <text x={width - pad.right} y={16} textAnchor="end" className="annual-flow-axis-title">人数</text>
+    <div className="annual-flow-chart-stage" ref={stageRef}>
+      <svg className="annual-flow-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="年度每月建档人数和复诊人次双柱图，以及再消费患者人数折线图；左右轴均为人数" onMouseLeave={() => setHover(null)}>
+        <defs>
+          <linearGradient id="annual-flow-bar-new" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#6cb1e2" />
+            <stop offset="100%" stopColor={COLORS.firstVisitBar} />
+          </linearGradient>
+          <linearGradient id="annual-flow-bar-follow" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#f4a75e" />
+            <stop offset="100%" stopColor={COLORS.followUpBar} />
+          </linearGradient>
+          <linearGradient id="annual-flow-repeat-area" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={COLORS.repeatLine} stopOpacity=".16" />
+            <stop offset="100%" stopColor={COLORS.repeatLine} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {[0, 1, 2, 3, 4].map((index) => {
+          const leftValue = leftMax / 4 * index;
+          const rightValue = rightMax / 4 * index;
+          const y = yLeft(leftValue);
+          return <g key={index}>
+            <line x1={pad.left} x2={width - pad.right} y1={y} y2={y} className={index === 0 ? 'annual-zero-line' : 'chart-grid-line'} />
+            <text x={pad.left - 11} y={y + 4} textAnchor="end" className="chart-axis-label">{Math.round(leftValue)}</text>
+            <text x={width - pad.right + 11} y={y + 4} textAnchor="start" className="chart-axis-label">{Math.round(rightValue)}</text>
+          </g>;
+        })}
+        <text x={pad.left} y={16} textAnchor="start" className="annual-flow-axis-title">人数 / 人次</text>
+        <text x={width - pad.right} y={16} textAnchor="end" className="annual-flow-axis-title">人数</text>
 
-      {months.map((month, index) => {
-        const center = points[index].x;
-        const newHeight = month.visits.NEW / leftMax * innerHeight;
-        const followHeight = month.visits.FOLLOW_UP / leftMax * innerHeight;
-        return <g key={month.key}>
-          <title>{`${month.key}\n初诊：${month.visits.NEW} 人次\n复诊：${month.visits.FOLLOW_UP} 人次\n急诊：${month.visits.EMERGENCY} 人次\n牙周复查：${month.visits.HYGIENE} 人次\n再消费：${month.repeatPatients} 人（当月去重）\n实际收款：${formatMoneyFen(month.incomeFen)} 元`}</title>
-          <rect x={center - barWidth - 2} y={yLeft(month.visits.NEW)} width={barWidth} height={Math.max(0, newHeight)} rx={3} fill={COLORS.firstVisitBar}>
-            <title>{`初诊 ${month.visits.NEW} 人次`}</title>
-          </rect>
-          <rect x={center + 2} y={yLeft(month.visits.FOLLOW_UP)} width={barWidth} height={Math.max(0, followHeight)} rx={3} fill={COLORS.followUpBar}>
-            <title>{`复诊 ${month.visits.FOLLOW_UP} 人次`}</title>
-          </rect>
-          {month.visits.NEW > 0 && <text x={center - barWidth / 2 - 2} y={yLeft(month.visits.NEW) - 8} textAnchor="middle" className="annual-flow-value annual-flow-value-new">{month.visits.NEW}</text>}
-          {month.visits.FOLLOW_UP > 0 && <text x={center + barWidth / 2 + 2} y={yLeft(month.visits.FOLLOW_UP) - 8} textAnchor="middle" className="annual-flow-value annual-flow-value-follow">{month.visits.FOLLOW_UP}</text>}
-          <text x={center} y={height - 16} textAnchor="middle" className="chart-axis-label">{index + 1}月</text>
-        </g>;
-      })}
+        {hover != null && <rect className="annual-flow-hover-band" x={pad.left + step * hover} y={pad.top} width={step} height={innerHeight} />}
+        <path d={areaPath} fill="url(#annual-flow-repeat-area)" />
 
-      <polyline
-        points={points.map((point) => `${point.x},${point.y}`).join(' ')}
-        fill="none" stroke={COLORS.repeatLine} strokeWidth={2.6}
-        strokeLinejoin="round" strokeLinecap="round"
-      />
-      {points.map((point, index) => <g key={`repeat-${months[index].key}`}>
-        <circle cx={point.x} cy={point.y} r={4} fill="#fff" stroke={COLORS.repeatLine} strokeWidth={2.2} />
-        {months[index].repeatPatients > 0 && <text x={point.x + 9} y={point.y - 9} textAnchor="start" className="annual-flow-value annual-flow-value-repeat">{months[index].repeatPatients}</text>}
-      </g>)}
-    </svg>
+        {months.map((month, index) => {
+          const center = points[index].x;
+          const newHeight = month.newPatients / leftMax * innerHeight;
+          const followHeight = month.visits.FOLLOW_UP / leftMax * innerHeight;
+          return <g key={month.key}>
+            {month.newPatients > 0 && <path d={topRoundedBar(center - barGap / 2 - barWidth, yLeft(month.newPatients), barWidth, newHeight, 4)} fill="url(#annual-flow-bar-new)" />}
+            {month.visits.FOLLOW_UP > 0 && <path d={topRoundedBar(center + barGap / 2, yLeft(month.visits.FOLLOW_UP), barWidth, followHeight, 4)} fill="url(#annual-flow-bar-follow)" />}
+            {showValues && month.newPatients > 0 && <text x={center - barGap / 2 - barWidth / 2} y={yLeft(month.newPatients) - 8} textAnchor="middle" className="annual-flow-value annual-flow-value-new">{month.newPatients}</text>}
+            {showValues && month.visits.FOLLOW_UP > 0 && <text x={center + barGap / 2 + barWidth / 2} y={yLeft(month.visits.FOLLOW_UP) - 8} textAnchor="middle" className="annual-flow-value annual-flow-value-follow">{month.visits.FOLLOW_UP}</text>}
+            {(index % monthLabelStep === 0 || (index === months.length - 1 && index % monthLabelStep >= 2)) && <text x={center} y={height - (compact ? 10 : 16)} textAnchor="middle" className={`chart-axis-label${month.key > currentKey ? ' is-future' : ''}`}>{index + 1}月</text>}
+          </g>;
+        })}
+
+        <polyline
+          points={points.map((point) => `${point.x},${point.y}`).join(' ')}
+          fill="none" stroke={COLORS.repeatLine} strokeWidth={2.6}
+          strokeLinejoin="round" strokeLinecap="round"
+        />
+        {points.map((point, index) => <g key={`repeat-${months[index].key}`}>
+          <circle cx={point.x} cy={point.y} r={hover === index ? 5 : 4} fill="#fff" stroke={COLORS.repeatLine} strokeWidth={2.2} />
+          {showValues && months[index].repeatPatients > 0 && <text x={point.x + 9} y={point.y - 9} textAnchor="start" className="annual-flow-value annual-flow-value-repeat">{months[index].repeatPatients}</text>}
+        </g>)}
+        {months.map((month, index) => <rect
+          key={`hit-${month.key}`}
+          x={pad.left + step * index} y={pad.top} width={step} height={innerHeight}
+          fill="transparent" onMouseEnter={() => setHover(index)}
+        />)}
+      </svg>
+      {active && hover != null && <div className="annual-flow-tooltip" style={{ left: `${Math.min(88, Math.max(12, points[hover].x / width * 100))}%` }}>
+        <strong>{active.key}</strong>
+        <span><i style={{ background: COLORS.firstVisitBar }} />建档<b>{active.newPatients} 人</b></span>
+        <span><i style={{ background: COLORS.followUpBar }} />复诊<b>{active.visits.FOLLOW_UP} 人次</b></span>
+        <span><i style={{ background: COLORS.repeatLine }} />再消费<b>{active.repeatPatients} 人</b></span>
+        <span><i className="is-income" />实际收款<b>{formatMoneyFen(active.incomeFen)} 元</b></span>
+      </div>}
+    </div>
     <ChartLegend items={[
-      { name: '初诊人次', color: COLORS.firstVisitBar },
+      { name: '建档人数', color: COLORS.firstVisitBar },
       { name: '复诊人次', color: COLORS.followUpBar },
       { name: '再消费人数', color: COLORS.repeatLine },
     ]} />
   </div>;
+}
+
+function topRoundedBar(x: number, y: number, w: number, h: number, r: number): string {
+  const radius = Math.min(r, h, w / 2);
+  return `M${x},${y + h} L${x},${y + radius} Q${x},${y} ${x + radius},${y} L${x + w - radius},${y} Q${x + w},${y} ${x + w},${y + radius} L${x + w},${y + h} Z`;
 }
 
 function niceCountMax(value: number): number {
@@ -388,13 +445,15 @@ function niceCountMax(value: number): number {
 }
 
 function VisitStackedChart({ months, totals }: { months: AnnualMonthPoint[]; totals: Record<VisitType, number> }) {
+  const [stageRef, stageSize] = useElementSize<HTMLDivElement>();
   const types: VisitType[] = ['NEW', 'FOLLOW_UP', 'EMERGENCY', 'HYGIENE'];
-  const width = 650;
-  const height = 250;
+  const width = Math.max(1, Math.round(stageSize.width) || 650);
+  const height = Math.max(110, Math.round(stageSize.height) || 250);
   const pad = { top: 26, right: 12, bottom: 32, left: 38 };
   const innerWidth = width - pad.left - pad.right;
   const innerHeight = height - pad.top - pad.bottom;
   const maxTotal = Math.max(1, ...months.map((item) => item.visitTotal));
+  const monthLabelStep = width < 460 ? 3 : width < 620 ? 2 : 1;
   const max = Math.max(4, Math.ceil(maxTotal / 20) * 20);
   const y = (value: number) => pad.top + innerHeight - value / max * innerHeight;
   const step = innerWidth / 12;
@@ -403,6 +462,7 @@ function VisitStackedChart({ months, totals }: { months: AnnualMonthPoint[]; tot
 
   return <>
     <ChartLegend items={types.map((type) => ({ name: `${VISIT_TYPE_LABELS[type]} ${totals[type]}`, color: VISIT_COLORS[type] }))} />
+    <div className="annual-chart-stage" ref={stageRef}>
     <svg className="annual-count-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="年度每月初诊、复诊、急诊和牙周复查人次堆叠柱状图">
       {ticks.map((tick) => <g key={tick}>
         <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} className="chart-grid-line" />
@@ -424,16 +484,18 @@ function VisitStackedChart({ months, totals }: { months: AnnualMonthPoint[]; tot
               {barHeight >= 17 && <text x={center} y={top + barHeight / 2 + 3} textAnchor="middle" className="annual-bar-value">{value}</text>}
             </g>;
           })}
-          <text x={center} y={height - 9} textAnchor="middle" className="chart-axis-label">{index + 1}月</text>
+          {(index % monthLabelStep === 0 || index === months.length - 1) && <text x={center} y={height - 9} textAnchor="middle" className="chart-axis-label">{index + 1}月</text>}
         </g>;
       })}
     </svg>
+    </div>
   </>;
 }
 
 function MemberGroupedChart({ months }: { months: AnnualMonthPoint[] }) {
-  const width = 520;
-  const height = 150;
+  const [stageRef, stageSize] = useElementSize<HTMLDivElement>();
+  const width = Math.max(1, Math.round(stageSize.width) || 520);
+  const height = Math.max(100, Math.round(stageSize.height) || 150);
   const pad = { top: 16, right: 8, bottom: 26, left: 28 };
   const innerWidth = width - pad.left - pad.right;
   const innerHeight = height - pad.top - pad.bottom;
@@ -441,8 +503,10 @@ function MemberGroupedChart({ months }: { months: AnnualMonthPoint[] }) {
   const y = (value: number) => pad.top + innerHeight - value / maxValue * innerHeight;
   const step = innerWidth / 12;
   const barWidth = Math.min(10, step * 0.25);
+  const monthLabelStep = width < 420 ? 3 : 1;
 
-  return <svg className="annual-member-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="年度每月新开卡与续费数量">
+  return <div className="annual-chart-stage" ref={stageRef}>
+  <svg className="annual-member-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="年度每月新开卡与续费数量">
     <line x1={pad.left} x2={width - pad.right} y1={pad.top + innerHeight} y2={pad.top + innerHeight} className="chart-grid-line" />
     <text x={pad.left - 5} y={pad.top + 3} textAnchor="end" className="chart-axis-label">{maxValue}</text>
     {months.map((month, index) => {
@@ -451,8 +515,9 @@ function MemberGroupedChart({ months }: { months: AnnualMonthPoint[] }) {
         <title>{`${month.key}：新开 ${month.newMemberships} 张，续费 ${month.renewalMemberships} 张`}</title>
         <rect x={center - barWidth - 1} y={y(month.newMemberships)} width={barWidth} height={Math.max(0, pad.top + innerHeight - y(month.newMemberships))} rx={2} fill={COLORS.new} />
         <rect x={center + 1} y={y(month.renewalMemberships)} width={barWidth} height={Math.max(0, pad.top + innerHeight - y(month.renewalMemberships))} rx={2} fill={COLORS.followUp} />
-        <text x={center} y={height - 7} textAnchor="middle" className="chart-axis-label">{index + 1}</text>
+        {index % monthLabelStep === 0 && <text x={center} y={height - 7} textAnchor="middle" className="chart-axis-label">{index + 1}</text>}
       </g>;
     })}
-  </svg>;
+  </svg>
+  </div>;
 }

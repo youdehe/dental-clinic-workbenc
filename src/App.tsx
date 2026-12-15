@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/AppShell';
 import { ToastProvider } from '@/components/ui';
 import { SessionProvider } from '@/services/session';
+import { AiThemeProvider } from '@/services/aiThemeRuntime';
 import { TodayPage } from '@/pages/TodayPage';
 import { SchedulePage } from '@/pages/SchedulePage';
 import { PatientsPage } from '@/pages/PatientsPage';
@@ -15,9 +16,11 @@ import { AssetsPage } from '@/pages/AssetsPage';
 import { ReportDetailPage, ReportsPage } from '@/pages/ReportsPage';
 import { FollowUpsPage } from '@/pages/FollowUpsPage';
 import InventoryPage from '@/pages/InventoryPage';
+import { DisinfectionPage } from '@/pages/DisinfectionPage';
 import LabOrdersPage from '@/pages/LabOrdersPage';
 import LabFactoriesPage from '@/pages/LabFactoriesPage';
-import { LabCostsPage, LabTasksPage } from '@/pages/LabAnalyticsPages';
+import { LabProjectsPage } from '@/pages/LabProjectsPage';
+import { LabResourcesPage, LabTasksPage } from '@/pages/LabAnalyticsPages';
 import FinancePage from '@/pages/FinancePage';
 import ExpensesPage from '@/pages/ExpensesPage';
 import { AnalyticsPage, MetricsPage } from '@/pages/AnalyticsPage';
@@ -28,11 +31,16 @@ import { RecordSettingsPage } from '@/pages/RecordSettingsPage';
 import { PatientTagsPage } from '@/pages/PatientTagsPage';
 import { PerformancePage } from '@/pages/PerformancePage';
 import OnlineOperationsPage from '@/pages/OnlineOperationsPage';
+import { RoutineOperationsPage } from '@/pages/RoutineOperationsPage';
 import { ConsentSettingsPage } from '@/pages/ConsentSettingsPage';
 import { MaterialCatalogPage } from '@/pages/MaterialCatalogPage';
 import { ChargeItemsPage } from '@/pages/ChargeItemsPage';
 import { IntegrationsPage } from '@/pages/IntegrationsPage';
+import { AiSettingsPage } from '@/pages/AiSettingsPage';
 import { MemberSettingsPage } from '@/pages/MemberSettingsPage';
+import { runAutomaticCouponGrants } from '@/services/couponService';
+import { ensureRoutineTaskInstances, ensureRoutineTemplates } from '@/services/routineService';
+import { todayLocal } from '@/services/id';
 
 class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { error?: Error }> {
   state: { error?: Error } = {};
@@ -63,14 +71,31 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { 
 }
 
 export default function App() {
+  useEffect(() => {
+    void ensureRoutineTemplates()
+      .then(() => ensureRoutineTaskInstances(todayLocal()))
+      .catch((error) => console.error('例行工作提醒初始化失败', error));
+  }, []);
+  useEffect(() => {
+    const key = 'coupon-auto-check-date';
+    const today = todayLocal();
+    if (window.sessionStorage.getItem(key) === today) return;
+    const timer = window.setTimeout(() => {
+      window.sessionStorage.setItem(key, today);
+      void runAutomaticCouponGrants('STARTUP').catch(() => undefined);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
     <AppErrorBoundary>
     <ToastProvider>
       <SessionProvider>
+        <AiThemeProvider>
         <AppShell>
           <Routes>
             <Route path="/" element={<Navigate to="/today" replace />} />
             <Route path="/today" element={<TodayPage />} />
+            <Route path="/ai-theme" element={<AiSettingsPage />} />
             <Route path="/schedule" element={<SchedulePage />} />
             <Route path="/patients" element={<PatientsPage />} />
             <Route path="/members" element={<MembersPage />} />
@@ -81,15 +106,19 @@ export default function App() {
             <Route path="/perio" element={<Navigate to="/patients" replace />} />
             <Route path="/perio/:examId" element={<PerioDetailPage />} />
             <Route path="/assets" element={<AssetsPage />} />
-            <Route path="/management/assets" element={<Navigate to="/assets" replace />} />
+            <Route path="/management/assets" element={<AssetsPage />} />
             <Route path="/reports" element={<ReportsPage />} />
             <Route path="/reports/:reportId" element={<ReportDetailPage />} />
             <Route path="/inventory" element={<Navigate to="/inventory/overview" replace />} />
             <Route path="/inventory/:view" element={<InventoryPage />} />
+            <Route path="/disinfection" element={<DisinfectionPage />} />
+            <Route path="/disinfection/:view" element={<DisinfectionPage />} />
             <Route path="/lab" element={<LabOrdersPage />} />
             <Route path="/lab/factories" element={<LabFactoriesPage />} />
             <Route path="/lab/tasks" element={<LabTasksPage />} />
-            <Route path="/lab/costs" element={<LabCostsPage />} />
+            <Route path="/lab/resources" element={<LabResourcesPage />} />
+            <Route path="/lab/costs" element={<Navigate to="/lab/resources?tab=costs" replace />} />
+            <Route path="/lab/projects" element={<Navigate to="/lab/resources?tab=projects" replace />} />
             <Route path="/follow-ups" element={<FollowUpsPage />} />
             <Route path="/finance" element={<FinancePage />} />
             <Route path="/expenses" element={<ExpensesPage />} />
@@ -109,16 +138,19 @@ export default function App() {
             <Route path="/online-ops" element={<OnlineOperationsPage />} />
             <Route path="/online-ops/douyin" element={<OnlineOperationsPage />} />
             <Route path="/online-ops/meituan" element={<OnlineOperationsPage />} />
+            <Route path="/routine" element={<RoutineOperationsPage />} />
             <Route path="/online-ops/amap" element={<OnlineOperationsPage />} />
             <Route path="/management/consents" element={<ConsentSettingsPage />} />
             <Route path="/inventory/materials" element={<MaterialCatalogPage />} />
             <Route path="/management/integrations" element={<IntegrationsPage />} />
+            <Route path="/management/imaging-ai" element={<IntegrationsPage />} />
             <Route path="/management/data" element={<ManagementDataPage />} />
             <Route path="/management/security" element={<SecurityManagementPage />} />
             <Route path="/management" element={<Navigate to="/management/clinic" replace />} />
             <Route path="*" element={<Navigate to="/today" replace />} />
           </Routes>
         </AppShell>
+        </AiThemeProvider>
       </SessionProvider>
     </ToastProvider>
     </AppErrorBoundary>

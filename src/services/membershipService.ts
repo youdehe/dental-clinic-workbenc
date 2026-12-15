@@ -1,11 +1,12 @@
 import { db } from '@/data/db';
 import type {
-  FinancePaymentMethod, Membership, MembershipLevel, MemberPlan, MemberSettings, User,
+  FinancePaymentMethod, Membership, MembershipLevel, MemberPlan, MemberPlanCouponGrant, MemberDiscountScope, MemberSettings, User,
 } from '@/domain/types';
 import { formatMoneyFen, saveFinanceTransaction } from './financeService';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
 import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { issueCouponInstances, normalizeScope } from './couponService';
 
 export const MEMBER_SETTINGS_ID = 'member-settings-default';
 
@@ -146,6 +147,7 @@ export interface SaveMembershipInput {
   isRenewal: boolean;
   previousId?: string;
   packageId?: string;
+  requestKey?: string;
   note?: string;
   /** 本次是否已实际收到卡费；未收款时只建卡，不虚构财务流水。 */
   feePaid?: boolean;
@@ -166,6 +168,11 @@ export async function saveMembership(input: SaveMembershipInput, actorId: string
   }
 
   return db.transaction('rw', db.tables, async () => {
+    if (input.requestKey) {
+      const duplicate = await db.memberships.where('requestKey').equals(input.requestKey).first();
+      if (duplicate && duplicate.patientId === input.patientId) return duplicate;
+      if (duplicate) throw new BusinessError('MEMBERSHIP_REQUEST_CONFLICT', '开卡请求键已用于其他患者，请刷新后重试。');
+    }
     const patient = await db.patients.get(input.patientId);
     if (!patient || patient.deletedAt) throw new BusinessError('PATIENT_NOT_FOUND', '患者档案不存在或已删除。');
     if (input.previousId && !(await db.memberships.get(input.previousId))) {
@@ -192,9 +199,24 @@ export async function saveMembership(input: SaveMembershipInput, actorId: string
       previousId: input.previousId,
       packageId: plan?.id,
       packageDiscountPercent: plan?.discountPercent,
+      packageScope: plan?.discountScope,
+      packageThresholdFen: plan?.discountThresholdFen ?? 0,
+      packageCouponGrants: plan?.couponGrants,
+      requestKey: input.requestKey,
       note: input.note?.trim() || undefined,
     };
     await db.memberships.put(saved);
+    if (plan?.couponGrants?.length) {
+      const grantKey = input.requestKey ? `membership:${input.requestKey}` : `membership:${saved.id}`;
+      for (const grant of plan.couponGrants) {
+        await issueCouponInstances({
+          templateId: grant.templateId, patientId: input.patientId, quantity: grant.quantity,
+          sourceType: 'PLAN', membershipId: saved.id,
+          idempotencyKey: `${grantKey}:${saved.id}:${grant.templateId}`,
+          reason: `${input.isRenewal ? '续费' : '开卡'}套餐「${plan.name}」赠送`, actorId,
+        });
+      }
+    }
 
     if (input.feePaid && input.feeFen > 0) {
       await saveFinanceTransaction({
@@ -323,6 +345,9 @@ export interface SaveMemberPlanInput {
   feeFen: number;
   discountEnabled: boolean;
   discountPercent: number;
+  discountScope?: MemberDiscountScope;
+  discountThresholdFen?: number;
+  couponGrants?: MemberPlanCouponGrant[];
   active: boolean;
   note?: string;
 }
@@ -343,6 +368,29 @@ export async function saveMemberPlan(input: SaveMemberPlanInput, actorId: string
   if (input.discountEnabled && discountPercent >= 100) {
     throw new BusinessError('MEMBER_PLAN_DISCOUNT_INVALID', '有优惠折扣时请填写小于 100 的折扣比例；无优惠请关闭折扣。');
   }
+  const thresholdFen = input.discountThresholdFen ?? 0;
+  if (!Number.isSafeInteger(thresholdFen) || thresholdFen < 0 || thresholdFen > 10_000_000_000) {
+    throw new BusinessError('MEMBER_PLAN_THRESHOLD_INVALID', '套餐使用门槛需为不小于 0 的有效金额。');
+  }
+  const discountScope = input.discountEnabled
+    ? await normalizeScope(input.discountScope ?? { mode: 'ALL' })
+    : input.discountScope;
+  const couponGrants = input.couponGrants?.filter((grant) => grant.quantity > 0) ?? [];
+  if (couponGrants.length > 20) throw new BusinessError('MEMBER_PLAN_COUPON_LIMIT', '每个套餐最多配置 20 种赠券。');
+  if (new Set(couponGrants.map((grant) => grant.templateId)).size !== couponGrants.length) {
+    throw new BusinessError('MEMBER_PLAN_COUPON_DUPLICATED', '同一优惠券不能重复添加，请直接调整赠送数量。');
+  }
+  for (const grant of couponGrants) {
+    if (!Number.isInteger(grant.quantity) || grant.quantity < 1 || grant.quantity > 100) {
+      throw new BusinessError('MEMBER_PLAN_COUPON_QUANTITY', '每种赠券数量需为 1–100 的整数。');
+    }
+  }
+  const templates = await db.couponTemplates.bulkGet(couponGrants.map((grant) => grant.templateId));
+  const normalizedGrants = couponGrants.map((grant, index) => {
+    const template = templates[index];
+    if (!template || template.deletedAt) throw new BusinessError('COUPON_NOT_FOUND', '套餐包含的优惠券不存在，请移除后重新选择。');
+    return { templateId: template.id, quantity: grant.quantity, name: template.name };
+  });
   return db.transaction('rw', [db.memberPlans, db.memberships, db.outbox, db.auditEvents], async () => {
     const duplicated = await db.memberPlans.filter((item) => !item.deletedAt && item.name === name && item.id !== input.id).first();
     if (duplicated) throw new BusinessError('MEMBER_PLAN_DUPLICATED', `已存在会员套餐「${name}」。`);
@@ -352,11 +400,15 @@ export async function saveMemberPlan(input: SaveMemberPlanInput, actorId: string
     const saved: MemberPlan = before ? {
       ...before,
       name, level: input.level, durationMonths: input.durationMonths, feeFen: input.feeFen,
-      discountEnabled: !!input.discountEnabled, discountPercent, active: !!input.active,
+      discountEnabled: !!input.discountEnabled, discountPercent,
+      discountScope, discountThresholdFen: thresholdFen, couponGrants: normalizedGrants,
+      active: !!input.active,
       note: input.note?.trim() || undefined, updatedAt: timestamp, syncVersion: before.syncVersion + 1,
     } : {
       ...baseFields(), name, level: input.level, durationMonths: input.durationMonths, feeFen: input.feeFen,
-      discountEnabled: !!input.discountEnabled, discountPercent, active: !!input.active,
+      discountEnabled: !!input.discountEnabled, discountPercent,
+      discountScope, discountThresholdFen: thresholdFen, couponGrants: normalizedGrants,
+      active: !!input.active,
       sortOrder: await db.memberPlans.count(), note: input.note?.trim() || undefined,
     };
     await db.memberPlans.put(saved);

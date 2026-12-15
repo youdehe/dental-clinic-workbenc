@@ -10,6 +10,7 @@ import {
   findPatientDuplicates, savePatient, type PatientInput,
 } from '@/services/patientService';
 import { ageFromBirthDate, formatDate, nowIso, todayLocal } from '@/services/id';
+import { suggestChartNo } from '@/services/patientChartNoService';
 import { useToast, Button, Modal, Notice } from './ui';
 import { DateTimePicker } from './DateTimePicker';
 
@@ -20,26 +21,7 @@ const SOURCE_OPTIONS = ['本机录入', '朋友介绍', '美团', '大众点评'
 const OCCUPATION_OPTIONS = ['学生', '儿童', '上班族', '自由职业', '退休', '其他'];
 const DEFAULT_GROUPS = ['会员', '种植', '正畸', 'A类', 'B类', 'C类', 'D类'];
 const PHONE_RELATIONS: PhoneRelation[] = ['本人', '家属', '父母', '子女', '其他'];
-const CHART_NO_KEY = 'clinic.patientChartNoSequence';
-
-/** 生成与参考界面一致的病历号：TJHXS + 年月日(yyMMdd) + 5 位序号；保存时仍检查唯一性。 */
-export async function suggestChartNo(): Promise<string> {
-  const now = new Date();
-  const yymmdd = `${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-  const prefix = `TJHXS${yymmdd}`;
-  const stored = Number(localStorage.getItem(CHART_NO_KEY) ?? 0);
-  let sequence = Number.isFinite(stored) && stored > 0 ? Math.floor(stored) : 0;
-  const existing = await db.patients.filter((patient) => patient.chartNo.startsWith(prefix)).toArray();
-  existing.forEach((patient) => {
-    const suffix = patient.chartNo.slice(prefix.length);
-    if (/^\d{5,}$/.test(suffix)) sequence = Math.max(sequence, Number(suffix));
-  });
-  do {
-    sequence += 1;
-  } while (existing.some((patient) => patient.chartNo === `${prefix}${String(sequence).padStart(5, '0')}`));
-  try { localStorage.setItem(CHART_NO_KEY, String(sequence)); } catch { /* 无本地存储时仍可查库生成。 */ }
-  return `${prefix}${String(sequence).padStart(5, '0')}`;
-}
+// 病历号生成逻辑由独立服务提供，AI 建档与手工表单共用同一套编号规则。
 
 export function PatientFormModal({
   open, onClose, patient, onSaved, onContinue, showQuickActions = true,

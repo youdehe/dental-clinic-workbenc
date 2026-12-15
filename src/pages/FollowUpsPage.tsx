@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { CalendarCheck, Check, Plus, XCircle } from 'lucide-react';
@@ -30,6 +30,14 @@ export function FollowUpsPage() {
   const [type, setType] = useState<FollowUp['type']>('PERIODONTAL');
   const [note, setNote] = useState('');
   const [completing, setCompleting] = useState<FollowUp>();
+
+  useEffect(() => {
+    if (params.get('new') !== '1') return;
+    setCreateOpen(true);
+    const next = new URLSearchParams(params);
+    next.delete('new');
+    setParams(next, { replace: true });
+  }, [params, setParams]);
   const [result, setResult] = useState('');
   const [nextDueDate, setNextDueDate] = useState('');
   const [cancelling, setCancelling] = useState<FollowUp>();

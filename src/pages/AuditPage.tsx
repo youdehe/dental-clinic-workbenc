@@ -8,6 +8,22 @@ import { Badge, Button, Card, Modal, PageHeader, TableEmpty } from '@/components
 import { DateTimePicker } from '@/components/DateTimePicker';
 import type { AuditEvent } from '@/domain/types';
 
+const ENTITY_LABELS: Record<string, string> = {
+  DisinfectionDevice: '消毒设备',
+  DisinfectionCycle: '消毒批次',
+  DisinfectionMonitoring: '消毒监测',
+  DisinfectionReport: '消毒报告',
+  DisinfectionPack: '器械包',
+  DisinfectionUsage: '器械包使用',
+  DisinfectionCycleAttachment: '批次凭证',
+  DisinfectionMonitoringAttachment: '监测凭证',
+  DisinfectionPackAttachment: '器械包凭证',
+  DisinfectionUsageAttachment: '使用凭证',
+  DisinfectionAttachment: '凭证信息修改',
+  DisinfectionDeviceImport: '设备记录导入',
+  RoutineTask: '例行工作',
+};
+
 const ACTION_LABELS: Record<string, string> = {
   CREATE: '新建', UPDATE: '修改', VIEW: '查看', CONFIRM: '确认', REVISE: '修订', VOID: '作废',
   SUBMIT: '提交', SIGN: '签署', PUBLISH: '发布', REVOKE: '撤回', DELETE: '移除', EXPORT: '导出',
@@ -55,7 +71,7 @@ export function AuditPage() {
           <td style={{ whiteSpace: 'nowrap' }}>{formatDate(event.createdAt, true)}</td>
           <td>{userMap.get(event.actorId) ?? event.actorId}</td>
           <td><Badge tone={event.action === 'DELETE' || event.action === 'VOID' || event.action === 'REVOKE' ? 'red' : event.action === 'CONFIRM' || event.action === 'PUBLISH' ? 'green' : 'blue'}>{ACTION_LABELS[event.action] ?? event.action}</Badge></td>
-          <td>{event.entityType}<div className="cell-secondary">{event.entityId.slice(0, 14)}…</div></td>
+          <td>{ENTITY_LABELS[event.entityType] ?? event.entityType}<div className="cell-secondary">{event.entityType} · {event.entityId.slice(0, 14)}…</div></td>
           <td style={{ maxWidth: 440 }}><div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{event.summary}</div></td>
           <td>{event.result === 'SUCCESS' ? <Badge tone="green">成功</Badge> : <Badge tone="red">{event.result}</Badge>}</td>
           <td>{event.source}</td><td><code style={{ fontSize: 10 }}>{event.requestId.slice(0, 12)}</code></td>

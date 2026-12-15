@@ -7,6 +7,10 @@ import { nextEncounterStatuses, saveEncounter } from '@/services/patientService'
 import {
   RECORD_FIELD_KEYS, RECORD_FIELD_LABELS, RECORD_FIELD_PLACEHOLDERS, applyTemplateText, getRecordFieldSettings,
 } from '@/services/recordSettingsService';
+import { buildSuggestionIndex, detectSpecialties } from '@/services/clinicalSuggestionService';
+import { appendRecordSuggestion, recordContentSignature } from '@/services/recordQualityService';
+import { SuggestingTextarea } from './SuggestingTextarea';
+import { RecordQualityModal } from './RecordQualityModal';
 import { nowIso, todayLocal } from '@/services/id';
 import { useSession } from '@/services/session';
 import { PatientSelect } from './PatientSelect';
@@ -65,6 +69,9 @@ export function EncounterFormModal({
   const initialRecordValues = React.useRef<Record<RecordTextField, string>>(emptyRecordValues());
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [qualitySession, setQualitySession] = useState(0);
+  const [reviewedSignature, setReviewedSignature] = useState('');
   const patient = useLiveQuery(() => patientId ? db.patients.get(patientId) : undefined, [patientId]);
   const clinic = useLiveQuery(() => db.clinics.get('local-clinic'), []);
   const templates = useLiveQuery(() => db.recordTemplates.filter((item) => item.active).toArray(), [], []) ?? [];
@@ -94,6 +101,10 @@ export function EncounterFormModal({
     setFieldValue(phraseField, fieldValues[phraseField].trim() ? `${fieldValues[phraseField].trimEnd()}\n${content}` : content);
   };
   const visiblePhrases = phrases.filter((item) => item.field === phraseField || item.field === 'all');
+  const suggestionIndex = React.useMemo(() => buildSuggestionIndex({ templates, phrases }), [templates, phrases]);
+  const recordText = RECORD_FIELD_KEYS.map((key) => recordValues[key]).join('\n');
+  const detectedSpecialties = React.useMemo(() => detectSpecialties(recordText), [recordText]);
+  const specialtyKeys = React.useMemo(() => detectedSpecialties.map((item) => item.key), [detectedSpecialties]);
   const statusOptions = encounter
     ? [encounter.status, ...nextEncounterStatuses(encounter.status)]
     : (['BOOKED', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const);
@@ -125,6 +136,9 @@ export function EncounterFormModal({
     setSelectedTemplateId('');
     setPhraseField('chiefComplaint');
     setError('');
+    setQualityOpen(false);
+    setQualitySession((before) => before + 1);
+    setReviewedSignature(encounter?.recordReviewSignature ?? '');
     // preferredDentistId 由当前员工和可接诊医生决定；仅在医生列表变化时重置默认值。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, fixedPatientId, initialPatientId, encounter, currentUser?.id, dentistOptionsKey, initialScheduledAt, initialDentistId, initialStatus]);
@@ -134,15 +148,17 @@ export function EncounterFormModal({
     if (!visibleFieldKeys.includes(phraseField) && visibleFieldKeys[0]) setPhraseField(visibleFieldKeys[0]);
   }, [clinic, phraseField]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const submit = async () => {
-    if (!patientId) { setError('请先选择患者，再建立就诊。'); return; }
-    if (!scheduledAt || Number.isNaN(new Date(scheduledAt).getTime())) { setError('请选择有效的预约时间。'); return; }
+  const submit = async (review = false) => {
+    if (!patientId) { setQualityOpen(false); setError('请先选择患者，再建立就诊。'); return; }
+    if (!scheduledAt || Number.isNaN(new Date(scheduledAt).getTime())) { setQualityOpen(false); setError('请选择有效的预约时间。'); return; }
     if (status === 'COMPLETED' && encounter?.status !== 'COMPLETED') {
       const missing = visibleFieldKeys.filter((key) => fieldSettings.fields[key].requiredOnComplete && !fieldValues[key].trim());
-      if (missing.length) { setError(`完成就诊前请填写：${missing.map((key) => RECORD_FIELD_LABELS[key]).join('、')}。`); return; }
+      if (missing.length) { setQualityOpen(false); setError(`完成就诊前请填写：${missing.map((key) => RECORD_FIELD_LABELS[key]).join('、')}。`); return; }
     }
     const recordChanged = RECORD_FIELD_KEYS.some((key) => recordValues[key] !== initialRecordValues.current[key]);
     const recordHasContent = RECORD_FIELD_KEYS.some((key) => recordValues[key].trim());
+    const signature = recordContentSignature(recordValues);
+    const preserveReview = !review && !recordChanged && !!reviewedSignature && reviewedSignature === signature;
     setSaving(true);
     setError('');
     try {
@@ -154,8 +170,13 @@ export function EncounterFormModal({
         // 仅修改就诊状态 / 排期时不写病历标记；实际编辑病历字段后才记录保存时间。
         recordWrittenAt: recordChanged ? nowIso() : undefined,
         recordHasContent: recordChanged ? recordHasContent : undefined,
+        recordReviewedAt: review ? nowIso() : preserveReview ? undefined : '',
+        recordReviewedBy: review ? currentUser!.id : preserveReview ? undefined : '',
+        recordReviewSignature: review ? signature : preserveReview ? undefined : '',
       }, currentUser!.id);
-      toast(encounter ? '就诊记录已保存' : '就诊已建立');
+      if (review) setReviewedSignature(signature);
+      else if (!preserveReview) setReviewedSignature('');
+      toast(review ? '病历已完成规范核对并保存' : '就诊记录已保存');
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -166,10 +187,16 @@ export function EncounterFormModal({
   };
 
   return (
+    <>
     <Modal open={open} onClose={onClose} title={encounter ? '编辑就诊记录' : initialRegistered ? '挂号' : '新建就诊'} width={720}
       description="就诊状态变化会记录到患者时间轴；已完成就诊的历史状态不可直接逆转。"
-      footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={saving} onClick={submit}>保存</Button></>}>
+      footer={<><Button onClick={onClose}>取消</Button><Button variant="secondary" loading={saving} onClick={() => void submit()}>保存</Button><Button variant="primary" disabled={!RECORD_FIELD_KEYS.some((key) => recordValues[key].trim()) || saving} onClick={() => setQualityOpen(true)}>规范检查并完成病历</Button></>}>
       {error && <Notice tone="red">{error}</Notice>}
+      {detectedSpecialties.length > 0 && <div className="record-specialty-bar encounter-specialty-bar">
+        <span className="record-specialty-label">已识别专科</span>
+        <span className="record-specialty-tags">{detectedSpecialties.slice(0, 5).map((item) => <em key={item.key}>{item.label}</em>)}</span>
+        <span className="record-specialty-tip">输入病历时可选择联想短语</span>
+      </div>}
       <div className="form-grid" style={{ marginTop: error ? 12 : 0 }}>
         <Field label="患者" required className="span-2">
           {fixedPatientId || encounter ? <div className="fixed-patient-line">{patient?.name} · {patient?.chartNo}</div> : <PatientSelect value={patientId} onChange={setPatientId} />}
@@ -188,11 +215,42 @@ export function EncounterFormModal({
         </div>
         {visibleFieldKeys.map((key) => (
           <Field key={key} label={`${RECORD_FIELD_LABELS[key]}${fieldSettings.fields[key].requiredOnComplete ? '（完成就诊必填）' : ''}`} className="span-2">
-            <textarea className="textarea" rows={key === 'notes' ? 2 : 3} value={fieldValues[key]} onChange={(e) => setFieldValue(key, e.target.value)} placeholder={RECORD_FIELD_PLACEHOLDERS[key]} />
+            <SuggestingTextarea
+              field={key}
+              className="textarea"
+              rows={key === 'notes' ? 2 : 3}
+              value={fieldValues[key]}
+              onChange={(next) => setFieldValue(key, next)}
+              index={suggestionIndex}
+              specialties={specialtyKeys}
+              placeholder={RECORD_FIELD_PLACEHOLDERS[key]}
+            />
           </Field>
         ))}
       </div>
     </Modal>
+    <RecordQualityModal
+      open={qualityOpen}
+      values={recordValues}
+      visitType={visitType}
+      visibleFields={visibleFieldKeys}
+      requiredFields={visibleFieldKeys.filter((key) => fieldSettings.fields[key].requiredOnComplete)}
+      specialties={specialtyKeys}
+      reviewKey={`${encounter?.id ?? 'new'}:${qualitySession}`}
+      saving={saving}
+      onClose={() => setQualityOpen(false)}
+      onApply={(field, suggestion) => setRecordValues((before) => ({ ...before, [field]: appendRecordSuggestion(before[field], suggestion) }))}
+      onLocate={(field) => {
+        setQualityOpen(false);
+        requestAnimationFrame(() => {
+          const node = document.querySelector<HTMLTextAreaElement>(`[data-record-field="${field}"]`);
+          node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          node?.focus();
+        });
+      }}
+      onConfirm={() => void submit(true)}
+    />
+    </>
   );
 }
 

@@ -34,7 +34,7 @@ describe('membership period', () => {
       { key: 'b', name: '项目 B', category: '治疗', quantity: 1, unitPriceFen: 333, discountPercent: 100 },
       { key: 'c', name: '项目 C', category: '治疗', quantity: 1, unitPriceFen: 333, discountPercent: 100 },
     ];
-    const built = buildReceivableItems(lines, 90 * 95 / 100, { level: 'VIP', discountPercent: 95 });
+    const built = buildReceivableItems(lines, 90, { level: 'VIP', discountPercent: 95 });
     expect(built.totalFen).toBe(854);
     expect(built.items.reduce((sum, item) => sum + item.amountFen, 0)).toBe(built.totalFen);
     expect(built.items.every((item) => item.membershipLevel === 'VIP' && item.membershipDiscountPercent === 95)).toBe(true);

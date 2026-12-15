@@ -1,6 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ChevronRight, Inbox, Info, X, XCircle } from 'lucide-react';
 
+// 多层弹窗叠加时，只有最上层响应 Esc 与焦点循环，避免开卡 / 收费弹窗连带关闭下层窗口。
+const openModalStack: string[] = [];
+
 export type Tone = 'blue' | 'cyan' | 'green' | 'orange' | 'red' | 'purple' | 'gray';
 
 export function Badge({ children, tone = 'gray', dot = false }: { children: React.ReactNode; tone?: Tone; dot?: boolean }) {
@@ -122,6 +125,7 @@ export function Modal({
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const modalId = titleId;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -129,6 +133,7 @@ export function Modal({
     if (!open) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
+    openModalStack.push(modalId);
     document.body.style.overflow = 'hidden';
     const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const focusTimer = window.setTimeout(() => {
@@ -138,8 +143,10 @@ export function Modal({
     }, 0);
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== modalId) return;
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         onCloseRef.current();
         return;
       }
@@ -166,10 +173,12 @@ export function Modal({
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', onKeyDown);
-      document.body.style.overflow = previousOverflow;
+      const stackIndex = openModalStack.lastIndexOf(modalId);
+      if (stackIndex >= 0) openModalStack.splice(stackIndex, 1);
+      if (!openModalStack.length) document.body.style.overflow = previousOverflow;
       previousFocus?.focus();
     };
-  }, [open]);
+  }, [open, modalId]);
 
   if (!open) return null;
   return (
@@ -260,20 +269,22 @@ export function Notice({ children, tone = 'blue', icon, className = '' }: { chil
   return <div className={`notice notice-${tone} ${className}`.trim()}>{icon ?? <Info size={16} />}<div>{children}</div></div>;
 }
 
-export function Metric({ label, value, unit, hint, tone }: {
+export function Metric({ label, value, unit, hint, tone, onClick, active }: {
   label: string;
   value: React.ReactNode;
   unit?: string;
   hint?: React.ReactNode;
   tone?: Tone;
+  onClick?: () => void;
+  active?: boolean;
 }) {
-  return (
-    <div className="metric">
-      <div className="metric-label">{label}</div>
-      <div className={`metric-value ${tone ? `text-${tone}` : ''}`}>{value}{unit && <small>{unit}</small>}</div>
-      {hint && <div className="metric-hint">{hint}</div>}
-    </div>
-  );
+  const content = <>
+    <div className="metric-label">{label}</div>
+    <div className={`metric-value ${tone ? `text-${tone}` : ''}`}>{value}{unit && <small>{unit}</small>}</div>
+    {hint && <div className="metric-hint">{hint}</div>}
+  </>;
+  if (onClick) return <button type="button" className={`metric is-clickable${active ? ' is-active' : ''}`} onClick={onClick} aria-pressed={active}>{content}</button>;
+  return <div className="metric">{content}</div>;
 }
 
 interface ToastItem { id: number; message: string; type: 'success' | 'error' | 'info' }

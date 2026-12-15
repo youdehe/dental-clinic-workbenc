@@ -12,7 +12,9 @@ export interface EncounterFinancialSummary {
   billIds: string[];
   hasReceivable: boolean;
   totalFen: number;
+  /** 累计核销，含券减免；用于判断是否结清。 */
   receivedFen: number;
+  couponDiscountFen?: number;
   outstandingFen: number;
   /** 有应收单时表示整单是否结清；无应收单时表示是否存在有效收入流水。 */
   paid: boolean;
@@ -24,6 +26,7 @@ export interface PatientFinancialSummary {
   billCount: number;
   receivableFen: number;
   receivedFen: number;
+  couponDiscountFen?: number;
   outstandingFen: number;
   hasOutstanding: boolean;
 }
@@ -80,6 +83,7 @@ export function buildFinancialLinkIndex(
   for (const [encounterId, bills] of billsByEncounter) {
     const totalFen = bills.reduce((sum, bill) => sum + Math.max(0, bill.totalFen), 0);
     const receivedFen = bills.reduce((sum, bill) => sum + Math.max(0, bill.receivedFen), 0);
+    const couponDiscountFen = bills.reduce((sum, bill) => sum + Math.max(0, bill.couponDiscountFen ?? 0), 0);
     const outstandingFen = bills.reduce(
       (sum, bill) => sum + Math.max(0, bill.totalFen - bill.receivedFen),
       0,
@@ -90,10 +94,11 @@ export function buildFinancialLinkIndex(
       hasReceivable: true,
       totalFen,
       receivedFen,
+      couponDiscountFen,
       outstandingFen,
       paid: outstandingFen === 0,
       hasCharge: true,
-      incomeFen: Math.max(receivedFen, directIncomeFen),
+      incomeFen: Math.max(receivedFen - couponDiscountFen, directIncomeFen),
     });
   }
 
@@ -116,6 +121,7 @@ export function buildFinancialLinkIndex(
   for (const [patientId, bills] of billsByPatient) {
     const receivableFen = bills.reduce((sum, bill) => sum + Math.max(0, bill.totalFen), 0);
     const receivedFen = bills.reduce((sum, bill) => sum + Math.max(0, bill.receivedFen), 0);
+    const couponDiscountFen = bills.reduce((sum, bill) => sum + Math.max(0, bill.couponDiscountFen ?? 0), 0);
     const outstandingFen = bills.reduce(
       (sum, bill) => sum + Math.max(0, bill.totalFen - bill.receivedFen),
       0,
@@ -124,6 +130,7 @@ export function buildFinancialLinkIndex(
       billCount: bills.length,
       receivableFen,
       receivedFen,
+      couponDiscountFen,
       outstandingFen,
       hasOutstanding: outstandingFen > 0,
     });

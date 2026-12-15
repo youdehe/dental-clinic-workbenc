@@ -18,6 +18,7 @@ export function LabCostAnalytics({ standalone = false }: { standalone?: boolean 
   const orders = useLiveQuery(() => db.labOrders.toArray(), [], []) ?? [];
   const factories = useLiveQuery(() => db.labFactories.toArray(), [], []) ?? [];
   const prices = useLiveQuery(() => db.labFactoryPrices.toArray(), [], []) ?? [];
+  const projects = useLiveQuery(() => db.labProjects.toArray(), [], []) ?? [];
 
   const months = useMemo(() => {
     const list: Array<{ key: string; label: string }> = [];
@@ -32,9 +33,9 @@ export function LabCostAnalytics({ standalone = false }: { standalone?: boolean 
   }, []);
   const [month, setMonth] = useState(months[0].key);
 
-  const summary = useMemo(() => buildLabCostSummary(orders, factories, prices, month), [orders, factories, prices, month]);
+  const summary = useMemo(() => buildLabCostSummary(orders, factories, prices, month, projects), [orders, factories, prices, month, projects]);
   const trendMonths = useMemo(() => months.slice(0, 6).reverse().map((item) => item.key), [months]);
-  const trend = useMemo(() => buildLabCostTrend(orders, factories, prices, trendMonths), [orders, factories, prices, trendMonths]);
+  const trend = useMemo(() => buildLabCostTrend(orders, factories, prices, trendMonths, projects), [orders, factories, prices, trendMonths, projects]);
 
   return <Card className={`lab-cost-card${standalone ? ' is-standalone' : ''}`}>
     <div className="card-header">

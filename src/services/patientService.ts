@@ -340,6 +340,9 @@ export interface EncounterInput {
   /** 仅由病历保存入口传入；普通预约、处置和状态更新不改变该标记。 */
   recordWrittenAt?: string;
   recordHasContent?: boolean;
+  recordReviewedAt?: string;
+  recordReviewedBy?: string;
+  recordReviewSignature?: string;
   treatmentTags?: string[];
   smsRequested?: boolean;
   /** 从加工单发起试戴预约时传入；编辑原预约时未传则保留原关联。 */
@@ -423,6 +426,9 @@ export async function saveEncounter(
         durationMinutes: input.durationMinutes ?? before.durationMinutes ?? 30,
         recordWrittenAt: input.recordWrittenAt ?? before.recordWrittenAt,
         recordHasContent: input.recordHasContent ?? before.recordHasContent,
+        recordReviewedAt: input.recordReviewedAt === '' ? undefined : input.recordReviewedAt ?? before.recordReviewedAt,
+        recordReviewedBy: input.recordReviewedBy === '' ? undefined : input.recordReviewedBy ?? before.recordReviewedBy,
+        recordReviewSignature: input.recordReviewSignature === '' ? undefined : input.recordReviewSignature ?? before.recordReviewSignature,
         updatedAt: timestamp,
         syncVersion: before.syncVersion + 1,
         chiefComplaint: mergeOptionalText(input.chiefComplaint, before.chiefComplaint),
@@ -456,6 +462,9 @@ export async function saveEncounter(
         status: input.status ?? 'BOOKED',
         recordWrittenAt: input.recordWrittenAt || undefined,
         recordHasContent: input.recordHasContent,
+        recordReviewedAt: input.recordReviewedAt || undefined,
+        recordReviewedBy: input.recordReviewedBy || undefined,
+        recordReviewSignature: input.recordReviewSignature || undefined,
         chiefComplaint: input.chiefComplaint?.trim() || undefined,
         presentIllness: input.presentIllness?.trim() || undefined,
         pastHistory: input.pastHistory?.trim() || undefined,

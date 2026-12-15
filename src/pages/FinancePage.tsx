@@ -24,11 +24,12 @@ import {
   Badge, Button, Card, EmptyState, Field, Modal, Notice, PageHeader, Tabs, useToast,
 } from '@/components/ui';
 import { FinanceReportPanel, type FinanceReportView } from '@/components/FinanceReportPanel';
+import { FinanceTaxPanel } from '@/components/FinanceTaxPanel';
 import { DateTimePicker } from '@/components/DateTimePicker';
 
 type RangePreset = 'month' | '30' | '90' | 'year' | 'custom';
 type TypeFilter = 'ALL' | FinanceTransactionType;
-type FinanceView = FinanceReportView | 'ledger';
+type FinanceView = FinanceReportView | 'tax' | 'ledger';
 
 const PAGE_LIMIT = 80;
 
@@ -107,7 +108,9 @@ export default function FinancePage() {
   const transactions = useLiveQuery(() => db.financeTransactions.orderBy('occurredAt').reverse().toArray(), [], []) ?? [];
   const patients = useLiveQuery(() => db.patients.toArray(), [], []) ?? [];
   const [preset, setPreset] = useState<RangePreset>('month');
-  const [view, setView] = useState<FinanceView>('overview');
+  const [view, setView] = useState<FinanceView>(() => (
+    new URLSearchParams(window.location.search).get('view') === 'tax' ? 'tax' : 'overview'
+  ));
   const [customFrom, setCustomFrom] = useState(dayjs().startOf('month').format('YYYY-MM-DD'));
   const [customTo, setCustomTo] = useState(todayLocal());
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
@@ -253,7 +256,7 @@ export default function FinancePage() {
   return <div className="page finance-page">
     <PageHeader
       title="财务分析"
-      description="以上市公司财报的信息结构展示现金流、应收质量与资产负债科目。现金流来自逐笔实收实付；缺少账簿余额的项目明确标注待核算，不推算利润或虚构报表平衡。"
+      description="展示现金流、应收质量、资产负债核对及财税风险。现金流来自逐笔实收实付；缺少账簿余额与申报口径的项目明确标注，不推算利润或虚构税额。"
       actions={<div className="finance-header-actions">
         <Button icon={<Download size={15} />} onClick={() => void exportCsv()} disabled={!rangeValid || !filtered.length}>导出当前明细</Button>
         <Button variant="primary" icon={<Plus size={15} />} onClick={() => openCreate()}>登记收支</Button>
@@ -286,12 +289,21 @@ export default function FinancePage() {
           { value: 'overview', label: '财务总览' },
           { value: 'cashflow', label: '现金流量表' },
           { value: 'balance', label: '资产负债分析' },
+          { value: 'tax', label: '财税分析' },
           { value: 'ledger', label: '收支流水', count: filtered.length },
         ]}
       />
     </Card>
 
-    {view !== 'ledger' && <FinanceReportPanel
+    {view === 'tax' && <FinanceTaxPanel
+      fromKey={fromKey}
+      toKey={toKey}
+      previousFrom={previousFrom}
+      previousTo={previousTo}
+      rangeValid={rangeValid}
+    />}
+
+    {view !== 'ledger' && view !== 'tax' && <FinanceReportPanel
       view={view}
       rangeValid={rangeValid}
       fromKey={fromKey}

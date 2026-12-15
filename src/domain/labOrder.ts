@@ -8,13 +8,14 @@ export function isFdiToothCode(value: string): boolean {
 }
 
 /** 读取加工单项目；历史单没有 items 时，把原单项目字段转换为唯一明细。 */
-export function labOrderItems(order: Pick<LabOrder, 'id' | 'items' | 'category' | 'itemName' | 'toothCodes' | 'toothRange' | 'shade' | 'material' | 'designRequirement' | 'quantity'>): LabOrderItem[] {
+export function labOrderItems(order: Pick<LabOrder, 'id' | 'items' | 'projectId' | 'category' | 'itemName' | 'toothCodes' | 'toothRange' | 'shade' | 'material' | 'designRequirement' | 'quantity'>): LabOrderItem[] {
   if (order.items?.length) return order.items;
   const legacyParts = order.toothCodes?.split(/[,，、;；\s]+/).map((part) => part.trim()).filter(Boolean) ?? [];
   const legacyTeeth = legacyParts.filter(isFdiToothCode);
   const legacyRange = legacyParts.filter((part) => !isFdiToothCode(part)).join('，');
   return [{
     id: `legacy-${order.id}`,
+    projectId: order.projectId,
     category: order.category,
     itemName: order.itemName,
     toothCodes: legacyTeeth.join('、') || undefined,

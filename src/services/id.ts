@@ -32,7 +32,7 @@ export function endOfLocalDay(date = new Date()): string {
   return value.toISOString();
 }
 
-export function ageFromBirthDate(birthDate?: string, recordedAge?: number): number | null {
+export function ageFromBirthDate(birthDate?: string, recordedAge?: number, now = new Date()): number | null {
   if (!birthDate) {
     return recordedAge !== undefined && Number.isInteger(recordedAge) && recordedAge >= 0 && recordedAge <= 120
       ? recordedAge
@@ -40,7 +40,6 @@ export function ageFromBirthDate(birthDate?: string, recordedAge?: number): numb
   }
   const birth = new Date(`${birthDate}T00:00:00`);
   if (Number.isNaN(birth.getTime())) return null;
-  const now = new Date();
   let age = now.getFullYear() - birth.getFullYear();
   const month = now.getMonth() - birth.getMonth();
   if (month < 0 || (month === 0 && now.getDate() < birth.getDate())) age -= 1;
@@ -66,8 +65,15 @@ export async function sha256(file: Blob): Promise<string> {
     }
     return `fnv1a-${(hash >>> 0).toString(16)}`;
   }
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  // 大 CBCT / 口扫压缩包不能一次性 arrayBuffer()，按 8 MB 分块计算。
+  const { sha256: nobleSha256 } = await import('@noble/hashes/sha2.js');
+  const hash = nobleSha256.create();
+  const chunkSize = 8 * 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    const buffer = await file.slice(offset, Math.min(file.size, offset + chunkSize)).arrayBuffer();
+    hash.update(new Uint8Array(buffer));
+  }
+  return Array.from(hash.digest()).map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function downloadBlob(blob: Blob, fileName: string): void {

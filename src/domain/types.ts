@@ -240,6 +240,12 @@ export interface Encounter extends BaseEntity {
   recordWrittenAt?: string;
   /** 最近一次病历表单保存时是否存在病历文本；false 可避免清空后被后续处置摘要重新误判。 */
   recordHasContent?: boolean;
+  /** 病历通过规范检查并由医生确认的时间；不等同于就诊完成时间。 */
+  recordReviewedAt?: string;
+  /** 病历审核人。 */
+  recordReviewedBy?: string;
+  /** 审核时的正文指纹；之后再编辑可据此提示重新审核。 */
+  recordReviewSignature?: string;
   chiefComplaint?: string;
   /** 现病史：起病时间、症状特点与诊疗经过。 */
   presentIllness?: string;
@@ -475,6 +481,8 @@ export interface InventoryItem extends BaseEntity {
   upperStockThreshold?: number;
   /** 有效期预警天数；未填写按 90 天计算。 */
   expiryWarnDays?: number;
+  /** 最近一次登记的采购参考价，单位分/最小库存单位；未知时留空，不代表 0 成本。 */
+  purchasePriceFen?: number;
   /** 是否按批号 + 有效期管理。开启后入库必须登记批号与有效期。 */
   trackBatch?: boolean;
   /** 生产企业名称，用于进货查验追溯。 */
@@ -539,6 +547,14 @@ export interface InventoryMovement extends BaseEntity {
   documentNo?: string;
   /** 本次进货供货者，独立于物资默认供货者，便于按随货单追溯。 */
   supplier?: string;
+  /** 本次入库采购单价或出库实际成本，单位分/最小库存单位；未知留空而非 0。 */
+  unitCostFen?: number;
+  /** 本次移动的成本金额；ADJUST/SCRAP 不虚构成本，未知时留空。 */
+  costFen?: number;
+  /** 收费出库对应的应收单、明细与收费项目，供患者和账单双向追溯。 */
+  receivableId?: ID;
+  receivableItemId?: string;
+  treatmentItemId?: ID;
 }
 
 export type InventoryBatchStatus = 'ACTIVE' | 'EXHAUSTED' | 'SCRAPPED';
@@ -554,6 +570,8 @@ export interface InventoryBatch extends BaseEntity {
   producedAt?: string;
   expiryDate?: string;
   supplier?: string;
+  /** 该批次入库时的采购单价，单位分/最小库存单位；旧批次未知。 */
+  purchasePriceFen?: number;
   receivedAt: string;
   status: InventoryBatchStatus;
   note?: string;
@@ -574,9 +592,28 @@ export interface LabOrderItemImage {
   createdAt: string;
 }
 
+/** 加工项目主数据：统一维护常见修复、活动、种植及正畸项目；工厂报价通过 projectId 对接。 */
+export interface LabProject extends BaseEntity {
+  name: string;
+  /** 对应加工类型：固定修复 / 活动修复 / 种植修复 / 正畸装置 / 其他加工。 */
+  category: string;
+  /** 报价单中的不同叫法，如“爱尔创”“爱尔创全瓷”。 */
+  aliases?: string[];
+  defaultUnit: string;
+  defaultMaterial?: string;
+  description?: string;
+  active: boolean;
+  sortOrder: number;
+  /** 报价导入自动建档、尚未完成分类整理的项目。 */
+  reviewStatus?: 'PENDING' | 'CONFIRMED';
+  source?: 'SEED' | 'MANUAL' | 'PRICE_IMPORT' | 'ORDER';
+}
+
 /** 一张加工单中的单个修复/加工项目；牙位、材料、颜色和备注按项目独立登记。 */
 export interface LabOrderItem {
   id: string;
+  /** 可选的项目主数据关联；历史单据没有该字段时继续按 itemName 匹配价目。 */
+  projectId?: ID;
   category: string;
   itemName: string;
   toothCodes?: string;
@@ -601,6 +638,7 @@ export interface LabOrder extends BaseEntity {
   /** 多项目明细；旧单没有该字段时，由下方单项目兼容字段组成一项。 */
   items?: LabOrderItem[];
   /** 以下单项目字段保留为第一项的兼容镜像，供旧页面、财务和备份读取。 */
+  projectId?: ID;
   category: string;
   itemName: string;
   toothCodes?: string;
@@ -662,12 +700,19 @@ export interface LabFactory extends BaseEntity {
 /** 加工厂价目：按产品（如“烤瓷牙”）维护单颗/单件价格，用于按月估算加工成本。 */
 export interface LabFactoryPrice extends BaseEntity {
   factoryId: ID;
+  /** 关联统一加工项目；同一工厂同一项目仅保留一条有效报价，历史名称仍保留。 */
+  projectId?: ID;
   itemName: string;
   unitPriceFen: number;
   unit: string;
   note?: string;
   active: boolean;
 }
+
+export type ChargeItemKind = 'SERVICE' | 'CONSUMABLE' | 'PRODUCT' | 'MEMBERSHIP' | 'OTHER' | 'UNCONFIRMED';
+export type ChargeReviewStatus = 'OFFICIAL' | 'CLINIC_CUSTOM' | 'NEEDS_REVIEW' | 'PRICE_PENDING';
+export type ChargePricingRole = 'BASE' | 'SURCHARGE' | 'REDUCTION' | 'EXTENSION';
+export type ConsumablePricingMode = 'PURCHASE_COST' | 'MANUAL';
 
 /** 处置 / 收费项目目录；价格单位为元，划价弹窗与设置页共用。 */
 export interface TreatmentItem extends BaseEntity {
@@ -683,6 +728,51 @@ export interface TreatmentItem extends BaseEntity {
   allowItemDiscount?: boolean;
   /** 允许整单折扣：该项目参与整单折扣计算。 */
   allowOrderDiscount?: boolean;
+  /** 会员折扣是否作用于本项目；旧数据缺省按允许兼容。 */
+  allowMembershipDiscount?: boolean;
+  kind?: ChargeItemKind;
+  reviewStatus?: ChargeReviewStatus;
+  /** 门诊最近一次人工维护时间；防止后续官方目录导入覆盖旧项目的人工归类。 */
+  catalogReviewedAt?: string;
+  /** 费用性质的确认方式与审计线索；系统建议不等同于医保合规认定。 */
+  kindConfirmedBy?: 'SYSTEM_RULE' | 'CLINIC_MANUAL';
+  kindConfirmedAt?: string;
+  kindConfirmedByUserId?: ID;
+  kindRuleVersion?: string;
+  kindRuleReason?: string;
+  /** 官方价目来源；sourceRow 是同编码重复时的稳定身份。 */
+  priceBookVersion?: string;
+  /** 原始价目文件哈希；用于跨解析器版本按来源行升级匹配。 */
+  sourceFileHash?: string;
+  sourceRow?: number;
+  continuedRows?: number[];
+  sourceSection?: string;
+  sourceRawName?: string;
+  /** 价目表原始编码；当前 code 可能是门诊自定义编码，不被自动覆盖。 */
+  officialCode?: string;
+  sourcePriceText?: string;
+  level1PriceFen?: number;
+  level2PriceFen?: number;
+  level3PriceFen?: number;
+  /** 最近一次上传参考价的版本；与首次内置价目版本分开追溯。 */
+  referencePriceVersion?: string;
+  referencePriceUpdatedAt?: string;
+  /** 当前售价最近一次采用的机构级别；手工改价后清空。 */
+  clinicPriceLevel?: 1 | 2 | 3;
+  priceAdoptedAt?: string;
+  serviceOutput?: string;
+  priceComposition?: string;
+  addonText?: string;
+  extensionText?: string;
+  pricingNote?: string;
+  exclusions?: string;
+  pricingRole?: ChargePricingRole;
+  parentSourceRow?: number;
+  /** 可另收耗材的库存和定价方式；不代表所有耗材均可另行收费。 */
+  inventoryItemId?: ID;
+  consumablePricingMode?: ConsumablePricingMode;
+  manualPriceReason?: string;
+  defaultQuantity?: number;
 }
 
 /** 收费项目分类，可在「设置 → 收费项目 → 收费项目设置」左侧维护。 */
@@ -780,6 +870,8 @@ export interface ReceivableItem {
   name: string;
   /** 项目分类名称，如「种植」「修复」「牙周」；对应收费项目分类。 */
   category: string;
+  /** 收费分类稳定ID，供会员范围匹配及后续分类更名后追溯。 */
+  categoryId?: ID;
   /** 收费项目编码与临床信息快照，停用目录项目后仍保留。 */
   code?: string;
   tooth?: string;
@@ -794,10 +886,32 @@ export interface ReceivableItem {
   /** 本项目实际采用的会员权益；同一账单追加不同等级时按项目保留。 */
   membershipLevel?: MembershipLevel;
   membershipDiscountPercent?: number;
+  /** 套餐按项目折扣的开单快照；与统一等级折扣分开保存。 */
+  packageDiscountPercent?: number;
+  packageScope?: MemberDiscountScope;
+  packageThresholdFen?: number;
+  /** 收款时优惠券分摊到本项目的减免；receivedFen 含该核销额。 */
+  couponDiscountFen?: number;
   /** 整单折扣分摊后的应收金额，单位分。 */
   amountFen: number;
-  /** 本项目累计已收；旧数据缺失时由账单级 receivedFen 兼容。 */
+  /** 本项目累计核销（含券减免）；旧数据缺失时由账单级 receivedFen 兼容。 */
   receivedFen?: number;
+  /** 开单时的目录项目与费用性质快照；旧明细缺失时统计为历史/其他。 */
+  treatmentItemId?: ID;
+  kind?: ChargeItemKind;
+  pricingRole?: ChargePricingRole;
+  pricingOptionSourceRow?: number;
+  pricingOptionSourceRows?: number[];
+  pricingOptionName?: string;
+  /** 本明细实际采用的折扣授权，供账单审计，不读取目录当前值重算历史。 */
+  itemDiscountAllowed?: boolean;
+  orderDiscountAllowed?: boolean;
+  membershipDiscountAllowed?: boolean;
+  inventoryItemId?: ID;
+  inventoryDeducted?: boolean;
+  /** 开单时采用的耗材定价方式；历史明细可能缺失。 */
+  consumablePricingMode?: ConsumablePricingMode;
+  manualPriceReason?: string;
 }
 
 /**
@@ -814,7 +928,10 @@ export interface Receivable extends BaseEntity {
   dueDate?: string;
   items: ReceivableItem[];
   totalFen: number;
+  /** 累计核销，含现金、余额、积分和收款券减免；财务实收需扣除 couponDiscountFen。 */
   receivedFen: number;
+  /** 历次收款累计核销的优惠券减免，不生成财务收入流水。 */
+  couponDiscountFen?: number;
   /** 合计原价与整单折扣；totalFen 为折后应收。 */
   originalFen?: number;
   discountFen?: number;
@@ -832,6 +949,116 @@ export interface Receivable extends BaseEntity {
 export type MembershipLevel = 'BASIC' | 'VIP' | 'FAMILY';
 export type MembershipStatus = 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
 
+export type MemberScopeMode = 'ALL' | 'ITEMS' | 'CATEGORIES';
+
+/** 套餐折扣和优惠券共用的项目范围；快照中的 ID 是首选匹配依据。 */
+export interface MemberDiscountScope {
+  mode: MemberScopeMode;
+  treatmentItemIds?: ID[];
+  categories?: string[];
+  items?: Array<{ treatmentItemId: ID; name: string; code?: string; category?: string }>;
+}
+
+export interface MemberPlanCouponGrant {
+  templateId: ID;
+  quantity: number;
+  /** 开卡时的券名称快照，模板停用后仍可辨认赠券约定。 */
+  name?: string;
+}
+
+export type CouponKind = 'CASH' | 'PERCENT';
+export type CouponValidityType = 'FIXED' | 'RELATIVE';
+
+/** 发行时复制到患者券实例的不可变规则。 */
+export interface CouponRuleSnapshot {
+  kind: CouponKind;
+  amountFen?: number;
+  discountPercent?: number;
+  maxDiscountFen?: number;
+  /** 0 表示无门槛；否则按本次适用项目的未收核销基数判断。 */
+  minSpendFen: number;
+  scope: MemberDiscountScope;
+  validityType: CouponValidityType;
+  startDate?: string;
+  endDate?: string;
+  validDays?: number;
+  allowMembershipStack: boolean;
+}
+
+export interface CouponTemplate extends BaseEntity, CouponRuleSnapshot {
+  name: string;
+  /** 发行总量；空值表示不限量。 */
+  totalQuantity?: number;
+  perPatientLimit: number;
+  active: boolean;
+  note?: string;
+}
+
+export type CouponInstanceStatus = 'ISSUED' | 'USED' | 'VOID';
+export type CouponGrantSource = 'MANUAL' | 'PLAN' | 'BIRTHDAY' | 'CUMULATIVE' | 'SYSTEM';
+
+export interface CouponInstance extends BaseEntity {
+  templateId: ID;
+  patientId: ID;
+  templateName: string;
+  /** 完整发行快照，不随后续模板编辑变化。 */
+  rule: CouponRuleSnapshot;
+  status: CouponInstanceStatus;
+  validFrom: string;
+  validUntil: string;
+  issuedAt: string;
+  sourceType: CouponGrantSource;
+  sourceRuleId?: ID;
+  membershipId?: ID;
+  /** 手动发放批次、会员卡、生日年度或累计规则周期的唯一来源键。 */
+  idempotencyKey: string;
+  issuanceReason?: string;
+  issuedBy?: ID;
+  usedAt?: string;
+  usedSettlementId?: ID;
+  usedBillId?: ID;
+  voidedAt?: string;
+  voidReason?: string;
+}
+
+export type CouponAutoTrigger = 'BIRTHDAY' | 'CUMULATIVE';
+export type CouponCumulativeMetric = 'TREATMENT_RECEIVED' | 'RECHARGE_RECEIVED';
+export type CouponRepeatFrequency = 'ONCE' | 'MONTHLY';
+
+export interface CouponGrantRule extends BaseEntity {
+  name: string;
+  enabled: boolean;
+  templateId: ID;
+  trigger: CouponAutoTrigger;
+  /** 生日前多少天开始发放，0 表示仅生日当天。 */
+  leadDays?: number;
+  metric?: CouponCumulativeMetric;
+  thresholdFen?: number;
+  /** 累计统计起点，不追溯起点前流水。 */
+  startDate?: string;
+  frequency?: CouponRepeatFrequency;
+  /** 空数组表示不限会员等级。 */
+  membershipLevels?: MembershipLevel[];
+  /** 空数组表示不限患者标签。 */
+  patientTags?: string[];
+}
+
+export type CouponGrantRunStatus = 'SUCCESS' | 'SKIPPED' | 'FAILED';
+
+export interface CouponGrantRun extends BaseEntity {
+  ruleId: ID;
+  patientId: ID;
+  /** 生日年度、自然月或一次性规则的周期键。 */
+  periodKey: string;
+  idempotencyKey: string;
+  status: CouponGrantRunStatus;
+  source: 'STARTUP' | 'PAGE' | 'MANUAL';
+  couponInstanceId?: ID;
+  reason?: string;
+  lastError?: string;
+  evaluatedAt: string;
+}
+
 /** 会员卡：用于会员构成、新开与续费统计，不代表储值余额。 */
 export interface Membership extends BaseEntity {
   patientId: ID;
@@ -847,6 +1074,12 @@ export interface Membership extends BaseEntity {
   packageId?: ID;
   /** 开卡时的套餐折扣快照；100 表示套餐明确无优惠，优先于等级默认折扣。 */
   packageDiscountPercent?: number;
+  /** 套餐项目范围、门槛与赠券快照，后续编辑套餐不改写旧卡。 */
+  packageScope?: MemberDiscountScope;
+  packageThresholdFen?: number;
+  packageCouponGrants?: MemberPlanCouponGrant[];
+  /** 开卡提交幂等键，防止重试重复建卡、登记卡费和赠券。 */
+  requestKey?: string;
   note?: string;
   cancelledAt?: string;
   cancelReason?: string;
@@ -868,6 +1101,12 @@ export interface MemberPlan extends BaseEntity {
   discountEnabled: boolean;
   /** 折扣百分比，discountEnabled 为 false 时固定为 100。 */
   discountPercent: number;
+  /** 优惠适用项目；缺省为全部，兼容旧套餐。 */
+  discountScope?: MemberDiscountScope;
+  /** 0 表示无门槛；否则本次适用项目折后金额需达到该值。 */
+  discountThresholdFen?: number;
+  /** 开卡和续费赠送的券及数量。 */
+  couponGrants?: MemberPlanCouponGrant[];
   active: boolean;
   sortOrder: number;
   note?: string;
@@ -973,6 +1212,12 @@ export interface MemberSettlement extends BaseEntity {
   pointsUsed: number;
   pointsDiscountFen: number;
   pointsEarned: number;
+  /** 本批次使用的优惠券及减免；不生成财务收入流水。 */
+  couponInstanceId?: ID;
+  couponTemplateName?: string;
+  couponDiscountFen?: number;
+  couponAllocations?: MemberSettlementAllocation[];
+  /** 含现金、余额、积分和券减免的所选项目核销总额。 */
   totalFen: number;
   status: 'ACTIVE' | 'REVERSED';
   occurredAt: string;
@@ -981,6 +1226,16 @@ export interface MemberSettlement extends BaseEntity {
   reversedAt?: string;
   reversedBy?: ID;
   reversalReason?: string;
+}
+
+/** 收费提交意图：同一幂等键只允许生成/追加一次应收与库存出库。 */
+export interface ReceivableSubmission extends BaseEntity {
+  id: ID;
+  patientId: ID;
+  encounterId?: ID;
+  requestHash: string;
+  receivableId: ID;
+  appended: boolean;
 }
 
 export interface AuditEvent extends BaseEntity {

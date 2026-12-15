@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useState, type KeyboardEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Boxes, ChartNoAxesCombined } from 'lucide-react';
 import { PageHeader } from '@/components/ui';
 import { LabTaskAnalytics } from '@/components/LabTaskAnalytics';
 import { LabCostAnalytics } from '@/components/LabCostAnalytics';
+import { LabProjectsPage } from '@/pages/LabProjectsPage';
 import { LabOrdersPage } from '@/pages/LabOrdersPage';
+import { LabProjectsPage } from '@/pages/LabProjectsPage';
+import { useSearchParams } from 'react-router-dom';
 
 /** 技加工左侧导航中的独立统计入口，不再堆放在技加工总览页。 */
 export function LabTasksPage() {
@@ -25,5 +30,19 @@ export function LabCostsPage() {
       description="按加工单发出月份统计加工成本、近 6 个月趋势、加工厂费用与产品构成；未匹配价目的加工单单独提示，不计入成本。"
     />
     <LabCostAnalytics standalone />
+  </div>;
+}
+
+export function LabResourcesPage() {
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<string>(params.get('tab') ?? 'costs');
+  return <div className="page lab-analytics-page">
+    <PageHeader title="技加工资源" description="加工成本、项目目录与加工厂价目统一管理。" />
+    <div className="lab-resources-tabs">
+      <button className={tab === 'costs' ? 'tab active' : 'tab'} onClick={() => setTab('costs')}>成本分析</button>
+      <button className={tab === 'projects' ? 'tab active' : 'tab'} onClick={() => setTab('projects')}>加工项目</button>
+    </div>
+    {tab === 'costs' && <LabCostAnalytics standalone />}
+    {tab === 'projects' && <LabProjectsPage />}
   </div>;
 }

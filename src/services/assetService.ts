@@ -41,10 +41,16 @@ export async function importClinicalAsset(input: AssetInput, actorId: string): P
   }
   const digest = await sha256(input.file);
   const duplicate = await db.assets.where('sha256').equals(digest)
-    .and((asset) => !asset.deletedAt && asset.patientId === input.patientId && asset.status === 'READY')
+    .and((asset) => !asset.deletedAt
+      && (asset.status === 'READY' || asset.status === 'NEEDS_MATCH')
+      && (asset.patientId === input.patientId
+        // 同一份待关联资料即使本次选择了患者，也应先关联原记录而不是再导入副本。
+        || (!asset.patientId && asset.status === 'NEEDS_MATCH')))
     .first();
   if (duplicate) {
-    throw new BusinessError('DUPLICATE_FILE', `该患者已有相同文件：${duplicate.title}。为避免重复归档，已停止本次导入。`);
+    throw new BusinessError('DUPLICATE_FILE', input.patientId
+      ? `该患者已有相同文件：${duplicate.title}。为避免重复归档，已停止本次导入。`
+      : `待关联资料中已有相同文件：${duplicate.title}。请先在影像列表中核对，避免重复导入。`);
   }
   const timestamp = nowIso();
   const blobId = createId('blob');

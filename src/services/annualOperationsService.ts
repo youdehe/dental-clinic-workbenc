@@ -1,5 +1,5 @@
 import type {
-  Encounter, FinanceTransaction, Membership, Receivable, VisitType,
+  Encounter, FinanceTransaction, Membership, Patient, Receivable, VisitType,
 } from '@/domain/types';
 import { FINANCE_CATEGORIES } from '@/services/financeService';
 import { dateKeyLocal } from '@/services/id';
@@ -23,7 +23,9 @@ export interface AnnualMonthPoint {
   netCashFen: number;
   visitTotal: number;
   visits: Record<VisitType, number>;
-  /** 当月有实际收款、且付款日前已有就诊/开单/收款记录的去重患者数。 */
+  /** 当月新建档的有效患者数，按患者创建日期统计。 */
+  newPatients: number;
+  /** 当月有实际收款、且本次收款日前已有有效患者收款的去重患者数。 */
   repeatPatients: number;
   newMemberships: number;
   renewalMemberships: number;
@@ -54,6 +56,7 @@ export interface AnnualOperationsSummary {
     netCashFen: number;
     visitCount: number;
     completedVisitCount: number;
+    newPatientCount: number;
     repeatPatientCount: number;
     newMemberships: number;
     renewalMemberships: number;
@@ -83,6 +86,7 @@ function createMonth(year: string, monthIndex: number): AnnualMonthPoint {
     netCashFen: 0,
     visitTotal: 0,
     visits: { NEW: 0, FOLLOW_UP: 0, EMERGENCY: 0, HYGIENE: 0 },
+    newPatients: 0,
     repeatPatients: 0,
     newMemberships: 0,
     renewalMemberships: 0,
@@ -116,8 +120,9 @@ export function buildAnnualOperations(params: {
   receivables: Receivable[];
   encounters: Encounter[];
   memberships: Membership[];
+  patients?: Patient[];
 }): AnnualOperationsSummary {
-  const { year, asOf, finance, receivables, encounters, memberships } = params;
+  const { year, asOf, finance, receivables, encounters, memberships, patients = [] } = params;
   const months = Array.from({ length: 12 }, (_, index) => createMonth(year, index));
   const monthMap = new Map(months.map((item) => [item.key, item]));
   const inYear = (date?: string) => {
@@ -184,6 +189,12 @@ export function buildAnnualOperations(params: {
     bucket.billedFen += bill.totalFen;
     bucket.billReceivedFen += received;
     bucket.outstandingFen += Math.max(0, bill.totalFen - received);
+  });
+
+  patients.forEach((patient) => {
+    if (patient.deletedAt || patient.status === 'MERGED' || !inYear(patient.createdAt)) return;
+    const bucket = monthMap.get(monthOf(patient.createdAt) ?? '');
+    if (bucket) bucket.newPatients += 1;
   });
 
   const yearEncounters = validEncounters.filter((encounter) => inYear(encounter.scheduledAt));
@@ -254,6 +265,7 @@ export function buildAnnualOperations(params: {
     netCashFen: sum.netCashFen + month.netCashFen,
     visitCount: sum.visitCount + month.visitTotal,
     completedVisitCount: sum.completedVisitCount,
+    newPatientCount: sum.newPatientCount + month.newPatients,
     repeatPatientCount: sum.repeatPatientCount,
     newMemberships: sum.newMemberships + month.newMemberships,
     renewalMemberships: sum.renewalMemberships + month.renewalMemberships,
@@ -261,7 +273,7 @@ export function buildAnnualOperations(params: {
   }), {
     billedFen: 0, billReceivedFen: 0, outstandingFen: 0, incomeFen: 0,
     expenseFen: 0, netCashFen: 0, visitCount: 0, completedVisitCount: 0,
-    repeatPatientCount: 0, newMemberships: 0, renewalMemberships: 0, membershipFeeFen: 0,
+    newPatientCount: 0, repeatPatientCount: 0, newMemberships: 0, renewalMemberships: 0, membershipFeeFen: 0,
   });
   totals.completedVisitCount = completedEncounters.length;
   totals.repeatPatientCount = annualRepeatPatients.size;

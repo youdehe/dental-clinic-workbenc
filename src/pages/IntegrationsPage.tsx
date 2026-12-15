@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowRight, BrainCircuit, CheckCircle2, Clock3, Database, ExternalLink, FileSpreadsheet,
-  FileUp, FolderOpen, KeyRound, Link2, Plug, ScanLine, Trash2, Unplug, UserRound,
+  FileUp, FolderOpen, KeyRound, Link2, Plug, ScanLine, ShieldCheck, Trash2, Unplug, UserRound,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type { AssetCategory, ClinicalAsset, Patient } from '@/domain/types';
@@ -17,6 +17,8 @@ import {
 } from '@/services/integrationSettingsService';
 import { Badge, Button, Card, ConfirmDialog, Field, Notice, PageHeader, useToast } from '@/components/ui';
 import { PatientSelect } from '@/components/PatientSelect';
+import { LocalImagingImportModal } from '@/components/LocalImagingImportModal';
+import { DeviceImportModal } from '@/components/DisinfectionDeviceImportModal';
 
 interface ProviderMeta {
   id: IntegrationProviderId;
@@ -30,9 +32,35 @@ interface ProviderMeta {
   accept: string;
   formats: string;
   capabilities: string[];
+  localImport?: boolean;
+  disinfectionImport?: boolean;
 }
 
 const PROVIDERS: ProviderMeta[] = [
+  {
+    id: 'FUSSEN',
+    name: '飞森牙片宝',
+    shortName: '飞森',
+    description: '接入牙片宝导出的 DICOM、JPG、BMP 等本地影像，按患者姓名或设备编号自动匹配。',
+    icon: <ScanLine size={22} />,
+    defaultCategory: 'PERIAPICAL',
+    accept: '.dcm,.dicom,.jpg,.jpeg,.bmp,.png,.tif,.tiff',
+    formats: 'DICOM / JPG / BMP / PNG / TIFF',
+    capabilities: ['本地文件夹导入', '姓名 / 编号匹配', '按需建档建单'],
+    localImport: true,
+  },
+  {
+    id: 'LOCAL_IMAGING',
+    name: '其他影像设备',
+    shortName: '本地影像',
+    description: '兼容其他品牌牙片机、内窥镜或影像软件导出的通用文件，支持目录批量按姓名归档。',
+    icon: <FolderOpen size={22} />,
+    defaultCategory: 'PERIAPICAL',
+    accept: '.dcm,.dicom,.jpg,.jpeg,.bmp,.png,.tif,.tiff',
+    formats: 'DICOM / JPG / BMP / PNG / TIFF',
+    capabilities: ['多品牌本地导出', '人工核对同名患者', '待关联资料'],
+    localImport: true,
+  },
   {
     id: 'SHINING3D',
     name: '先临口扫',
@@ -56,6 +84,18 @@ const PROVIDERS: ProviderMeta[] = [
     accept: '.pdf,image/*,.dcm,.zip,.json',
     formats: 'PDF / 影像 / DICOM / JSON',
     capabilities: ['影像与报告归档', '分析结果待复核', '授权后在线分析'],
+  },
+  {
+    id: 'DISINFECTION_DEVICE',
+    name: '消毒 / 灭菌设备',
+    shortName: '消毒设备',
+    description: '绑定灭菌器、清洗消毒机的外部编号，导入批次、物理/化学监测和生物监测结果。',
+    icon: <ShieldCheck size={22} />,
+    defaultCategory: 'REPORT_ATTACHMENT',
+    accept: '.csv,.txt,.json',
+    formats: 'CSV V1 / JSON V1',
+    capabilities: ['设备编号绑定', '导入预览与幂等', '异常隔离与人工复核'],
+    disinfectionImport: true,
   },
   {
     id: 'GENERIC',
@@ -88,17 +128,22 @@ function providerStatus(config: IntegrationProviderConfig) {
 }
 
 export function IntegrationsPage() {
+  const location = useLocation();
   const navigate = useNavigate();
+  const imagingAiMode = location.pathname === '/management/imaging-ai';
   const { currentUser, isAdmin } = useSession();
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [selectedId, setSelectedId] = useState<IntegrationProviderId>('SHINING3D');
+  const [selectedId, setSelectedId] = useState<IntegrationProviderId>(imagingAiMode ? 'DEEPCARE' : 'SHINING3D');
   const settings = useLiveQuery(() => getIntegrationSettings(), [], parseIntegrationSettings(undefined));
   const provider = PROVIDERS.find((item) => item.id === selectedId) ?? PROVIDERS[0];
   const [draft, setDraft] = useState<IntegrationProviderConfig>(() => emptyDraft());
   const [savingConfig, setSavingConfig] = useState(false);
   const [clearSecretOpen, setClearSecretOpen] = useState(false);
-  const [patientId, setPatientId] = useState<string>();
+  const [localImportOpen, setLocalImportOpen] = useState(false);
+  const [disinfectionImportOpen, setDisinfectionImportOpen] = useState(false);
+  const disinfectionDevices = useLiveQuery(() => db.disinfectionDevices.toArray(), [], []) ?? [];
+  const [patientId, setPatientId] = useState<string | undefined>(() => new URLSearchParams(location.search).get('patientId') ?? undefined);
   const [encounterId, setEncounterId] = useState<string>();
   const [examinedAt, setExaminedAt] = useState(localToday);
   const [category, setCategory] = useState<AssetCategory>(provider.defaultCategory);
@@ -122,6 +167,10 @@ export function IntegrationsPage() {
   const patients = useLiveQuery(() => db.patients.toArray(), [], []);
   const patientMap = useMemo(() => new Map<string, Patient>((patients ?? []).map((item) => [item.id, item])), [patients]);
   const recentAssets = (integrationAssets ?? []).slice(0, 7);
+
+  useEffect(() => {
+    setSelectedId(imagingAiMode ? 'DEEPCARE' : 'SHINING3D');
+  }, [imagingAiMode]);
 
   useEffect(() => {
     setDraft(emptyDraft(settings[selectedId]));
@@ -228,16 +277,25 @@ export function IntegrationsPage() {
 
   return <div className="management-page integrations-page">
     <PageHeader
-      title="模块与集成"
-      description="集中管理先临口扫、DeepCare 羽医甘蓝及其他第三方模块，并导入设备文件、AI 报告和旧门诊业务数据。"
+      title={imagingAiMode ? '影像 AI 分析' : '模块与集成'}
+      description={imagingAiMode
+        ? '集中管理 DeepCare 影像 AI 接入，导入原始影像、分析报告与返回结果；所有结果均作为待复核资料归档，不自动写入诊断。'
+        : '集中管理先临口扫、DeepCare 羽医甘蓝及其他第三方模块，并导入设备文件、AI 报告和旧门诊业务数据。'}
       actions={<div className="page-header-actions">
+        {provider.localImport && <Button variant="primary" icon={<FolderOpen size={14} />} onClick={() => setLocalImportOpen(true)}>选择本地影像 / 文件夹</Button>}
+        {provider.disinfectionImport && <Button variant="primary" icon={<FileUp size={14} />} onClick={() => setDisinfectionImportOpen(true)}>导入批次 / 监测文件</Button>}
+        {imagingAiMode && <Button icon={<BrainCircuit size={14} />} onClick={() => fileRef.current?.click()}>选择影像 / AI 报告</Button>}
         <Button icon={<FileSpreadsheet size={14} />} onClick={() => navigate('/management/data?import=1')}>Excel / CSV 业务导入</Button>
-        <Button variant="primary" icon={<FolderOpen size={14} />} onClick={() => navigate('/assets')}>全部临床资料</Button>
+        <Button variant="primary" icon={<FolderOpen size={14} />} onClick={() => navigate('/management/assets')}>全部临床资料</Button>
       </div>}
     />
 
     <Notice tone="blue">
-      当前版本提供本机参数管理与文件归档。开放平台在线同步、直接发起 AI 分析需取得厂商授权、接口文档及服务端签名代理；页面不会把“参数已保存”显示为“连接成功”。
+      {provider.localImport
+        ? '本地接入支持选择设备导出的影像文件或文件夹，按 DICOM 信息、患者目录或文件名匹配。当前不直接读取牙片宝私有数据库、不后台监听；在线自动同步需厂商提供公开接口或本机数据协议。'
+        : provider.disinfectionImport
+          ? '当前可使用标准 CSV / JSON 导入并绑定设备外部编号；接口地址与密钥仅作为厂商联调配置保存，不代表已连接。任何外部结果都需人工核对，不会自动放行批次。'
+          : '当前版本提供本机参数管理与文件归档。开放平台在线同步、直接发起 AI 分析需取得厂商授权、接口文档及服务端签名代理；页面不会把“参数已保存”显示为“连接成功”。'}
     </Notice>
 
     <div className="integration-module-grid">
@@ -304,7 +362,22 @@ export function IntegrationsPage() {
         </div>
       </Card>
 
-      <Card className="integration-import-card">
+      {provider.disinfectionImport ? <Card className="integration-import-card">
+        <div className="card-header">
+          <div><div className="card-title"><ShieldCheck size={16} />设备记录导入与绑定</div><span className="card-extra">写入消毒批次和监测记录，不进入患者影像，不自动放行</span></div>
+        </div>
+        <div className="card-body">
+          <Notice tone="gray">CSV 必填：external_record_id、entity、result、device_code（或 external_device_id）。批次还需 started_at，监测还需 sampled_at；异常批次必须填写异常说明。完整字段请下载模板。</Notice>
+          <div className="disinfection-binding-list">
+            {disinfectionDevices.map((item) => <div key={item.id}><ShieldCheck size={14} /><span><strong>{item.code} · {item.name}</strong><small>{item.externalDeviceId ? `外部编号 ${item.externalDeviceId}` : '尚未填写第三方设备编号'} · {item.lastImportAt ? `最近导入 ${formatDate(item.lastImportAt, true)}` : '暂无导入'}</small></span><Badge tone={item.connectionMode === 'FILE_IMPORT' ? 'blue' : 'gray'}>{item.connectionMode === 'API' ? '接口待联调' : item.connectionMode === 'FILE_IMPORT' ? '文件导入' : '人工登记'}</Badge></div>)}
+            {!disinfectionDevices.length && <div className="cell-secondary">请先到消毒供应 → 监测与设备中新增设备档案。</div>}
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" icon={<FileUp size={14} />} onClick={() => setDisinfectionImportOpen(true)}>选择 CSV / JSON 并预览</Button>
+            <Button onClick={() => navigate('/disinfection/monitoring')}>前往设备与监测</Button>
+          </div>
+        </div>
+      </Card> : <Card className="integration-import-card">
         <div className="card-header">
           <div><div className="card-title"><FileUp size={16} />导入{provider.shortName}资料</div><span className="card-extra">原始文件进入患者影像 / 资料档案，不直接生成诊断或收费</span></div>
         </div>
@@ -375,13 +448,13 @@ export function IntegrationsPage() {
             {files.length > 0 && <Button disabled={importing} onClick={() => { setFiles([]); if (fileRef.current) fileRef.current.value = ''; }}>清空选择</Button>}
           </div>
         </div>
-      </Card>
+      </Card>}
     </div>
 
     <Card className="integration-recent-card">
       <div className="card-header">
         <div><div className="card-title"><Clock3 size={16} />最近第三方资料</div><span className="card-extra">共 {(integrationAssets ?? []).length} 个由本页归档的文件，实时来自临床资料表</span></div>
-        <Button variant="link" size="sm" onClick={() => navigate('/assets')}>查看全部<ArrowRight size={13} /></Button>
+        <Button variant="link" size="sm" onClick={() => navigate('/management/assets')}>查看全部<ArrowRight size={13} /></Button>
       </div>
       <div className="card-body">
         {recentAssets.length ? <div className="table-wrap">
@@ -403,6 +476,17 @@ export function IntegrationsPage() {
       <div><strong>需要迁移患者、就诊或收费数据？</strong><span>使用原有批量导入，先识别 Excel / CSV、预览错误，再决定是否写入；不会与本次资料归档混用。</span></div>
       <Button icon={<FileSpreadsheet size={14} />} onClick={() => navigate('/management/data?import=1')}>前往业务数据导入</Button>
     </div>
+
+    <LocalImagingImportModal
+      open={localImportOpen}
+      provider={selectedId === 'FUSSEN' ? 'FUSSEN' : 'LOCAL_IMAGING'}
+      onClose={() => setLocalImportOpen(false)}
+    />
+    <DeviceImportModal
+      open={disinfectionImportOpen}
+      devices={disinfectionDevices}
+      onClose={() => setDisinfectionImportOpen(false)}
+    />
 
     <ConfirmDialog
       open={clearSecretOpen}

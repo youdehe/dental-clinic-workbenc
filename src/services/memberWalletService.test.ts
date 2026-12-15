@@ -32,7 +32,7 @@ const settings = {
 };
 
 function lines() {
-  return [{ key: 'a', code: 'A', name: '洁牙治疗', category: '洁牙', quantity: 1, unitPriceFen: 10_000, discountPercent: 100 }];
+  return [{ key: 'a', treatmentItemId: 'ti-wallet-a', code: 'A', name: '洁牙治疗', category: '洁牙', quantity: 1, unitPriceFen: 10_000, discountPercent: 100 }];
 }
 
 beforeAll(async () => {
@@ -62,6 +62,11 @@ async function setupMember() {
 }
 
 async function createBill() {
+  await db.treatmentItems.put({
+    id: 'ti-wallet-a', tenantId: 't', clinicId: 'c', createdAt: '', updatedAt: '', syncVersion: 1,
+    code: 'A', name: '洁牙治疗', category: '洁牙', price: 100, unit: '次', active: true, sortOrder: 1,
+    kind: 'SERVICE', reviewStatus: 'CLINIC_CUSTOM', allowItemDiscount: true, allowOrderDiscount: true, allowMembershipDiscount: true,
+  });
   const created = await createOrAppendReceivable({
     patientId: patient.id, encounterId: encounter.id, dentistId: actor.id,
     wholeDiscountPercent: 100, lines: lines(),

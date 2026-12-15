@@ -340,6 +340,70 @@ function cleanupOldBuilds(buildsRoot, preservedDirectories) {
   }
 }
 
+const POLICY_HOST_SUFFIXES = ['chinatax.gov.cn', 'mof.gov.cn', 'gov.cn', 'npc.gov.cn', 'moj.gov.cn'];
+
+function isOfficialPolicyUrl(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password) return false;
+    return POLICY_HOST_SUFFIXES.some((domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`));
+  } catch { return false; }
+}
+
+/** 仅抓取公开政策网页，不携带诊所业务数据或自定义认证信息；限制重定向、超时与响应大小。 */
+async function fetchOfficialPolicyPage(rawUrl) {
+  if (typeof rawUrl !== 'string' || !isOfficialPolicyUrl(rawUrl)) {
+    throw new Error('仅允许访问官方税务政策 HTTPS 页面。');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 18000);
+  try {
+    let currentUrl = rawUrl;
+    let response;
+    for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
+      response = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        if (!location || redirectCount === 3) throw new Error('官方页面重定向次数过多，请打开原文手动核对。');
+        currentUrl = new URL(location, currentUrl).toString();
+        if (!isOfficialPolicyUrl(currentUrl)) throw new Error('页面跳转到了非官方允许域名，已停止读取。');
+        continue;
+      }
+      break;
+    }
+    if (!response.ok) throw new Error(`官方网站返回 HTTP ${response.status}`);
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType && !/text\/html|text\/plain|application\/xhtml\+xml/i.test(contentType)) {
+      throw new Error('该链接不是可核对的 HTML 政策正文，请打开官方原文确认。');
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('未能读取官方网页内容。');
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 3_000_000) {
+        await reader.cancel();
+        throw new Error('政策页面超过 3 MB，已停止读取；请打开官方原文核对。');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return { finalUrl: currentUrl, html: Buffer.concat(chunks).toString('utf8') };
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('连接官方网站超时，请稍后重试或打开原文核对。');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function registerDesktopIpc() {
   ipcMain.handle('desktop:info', () => {
     const inspection = inspectBuildDirectory(DIST_DIR);
@@ -360,6 +424,14 @@ function registerDesktopIpc() {
       return await syncTask;
     } finally {
       syncTask = null;
+    }
+  });
+
+  ipcMain.handle('policy:fetch-official', async (_event, url) => {
+    try {
+      return { ok: true, ...(await fetchOfficialPolicyPage(url)) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '官方政策页面读取失败。' };
     }
   });
 
@@ -634,6 +706,33 @@ function applyContentSecurityPolicy() {
   });
 }
 
+function applyDevicePermissions() {
+  const trustedOrigins = new Set([APP_ORIGIN]);
+  if (DEV_SERVER_URL) {
+    try { trustedOrigins.add(new URL(DEV_SERVER_URL).origin); } catch { /* 忽略无效开发地址 */ }
+  }
+  const isTrustedRequest = (webContents, requestingUrl) => {
+    try {
+      const origin = new URL(requestingUrl || webContents?.getURL() || '').origin;
+      return trustedOrigins.has(origin);
+    } catch { return false; }
+  };
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (permission === 'media') {
+      const wantsVideo = !details?.mediaTypes || details.mediaTypes.includes('video');
+      const wantsAudio = details?.mediaTypes?.includes('audio');
+      // 消毒拍照只允许视频，不开放麦克风；其他来源一律拒绝。
+      callback(wantsVideo && !wantsAudio && isTrustedRequest(webContents, details?.requestingUrl));
+      return;
+    }
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (permission === 'media' || permission === 'videoCapture') return isTrustedRequest(webContents, requestingOrigin);
+    return false;
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({    width: 1440,
     height: 900,
@@ -721,6 +820,7 @@ if (!gotSingleInstanceLock) {
     // 避免其他构建清空源码 dist 时影响正在运行的软件。
     protocol.handle(APP_SCHEME, serveAppFile);
     applyContentSecurityPolicy();
+    applyDevicePermissions();
     registerDesktopIpc();
     buildMenu();
     createWindow();

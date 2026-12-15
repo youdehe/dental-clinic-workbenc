@@ -2,8 +2,8 @@
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  CalendarPlus, Check, ChevronDown, ChevronUp, Download, FileImage, FileText, Pencil, Plus, Printer,
-  ScanLine, Settings2, Sparkles, Stethoscope, UsersRound, X,
+  CalendarDays, CalendarPlus, Check, ChevronDown, ChevronRight, ChevronUp, Download, FileImage, FileText,
+  Pencil, Plus, Printer, RotateCcw, ScanLine, Search, Settings2, Sparkles, Stethoscope, UsersRound, X,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import {
@@ -48,12 +48,13 @@ import { AssetUploadModal } from '@/components/AssetUploadModal';
 import { AssetGalleryCard } from '@/components/AssetGalleryCard';
 import { AssetPreviewModal } from '@/components/AssetPreviewModal';
 import { AssetViewer } from '@/components/AssetViewer';
+import { PatientDisinfectionTrace } from '@/components/DisinfectionPackPanels';
 import femaleAvatar from '@/assets/patient-female.png';
 import maleAvatar from '@/assets/patient-male.png';
 
 type DetailTab =
   | 'info' | 'membership' | 'visits' | 'consultations' | 'records' | 'oral-exam' | 'assets'
-  | 'consents' | 'ai' | 'follow' | 'consumables' | 'treatments' | 'finance'
+  | 'follow' | 'consumables' | 'treatments' | 'finance' | 'disinfection'
   | 'lab' | 'prescriptions';
 
 const DETAIL_TABS: Array<{ id: DetailTab; label: string; sparkle?: boolean }> = [
@@ -64,11 +65,10 @@ const DETAIL_TABS: Array<{ id: DetailTab; label: string; sparkle?: boolean }> = 
   { id: 'records', label: '电子病历' },
   { id: 'oral-exam', label: '口腔检查' },
   { id: 'assets', label: '影像管理' },
-  { id: 'consents', label: '知情同意书' },
-  { id: 'ai', label: 'AI诊断' },
   { id: 'follow', label: '回访记录' },
   { id: 'consumables', label: '技耗收费', sparkle: true },
   { id: 'treatments', label: '处置记录' },
+  { id: 'disinfection', label: '消毒追溯' },
   { id: 'finance', label: '收费管理' },
   { id: 'lab', label: '技加工' },
   { id: 'prescriptions', label: '处方管理' },
@@ -159,28 +159,44 @@ export function PatientDetailPage() {
   const recordTemplateTypes = useLiveQuery(() => db.recordTemplateTypes.orderBy('sortOrder').toArray(), [], []) ?? [];
 
   useEffect(() => {
-    setTab(parseTab(params.get('tab')));
-  }, [params]);
+    const requestedTab = params.get('tab');
+    // 旧版患者页占位入口保留兼容：直接转到设置中的真实承接页面。
+    if (requestedTab === 'ai') {
+      navigate(`/management/imaging-ai?patientId=${encodeURIComponent(patientId)}`, { replace: true });
+      return;
+    }
+    if (requestedTab === 'consents') {
+      navigate('/management/consents', { replace: true });
+      return;
+    }
+    setTab(parseTab(requestedTab));
+  }, [params, navigate, patientId]);
 
   // 从技加工单“查看关联病历”进入：定位并打开对应就诊，消费一次参数后保留当前 Tab。
   const linkedEncounterId = params.get('encounterId');
   useEffect(() => {
     if (!linkedEncounterId || !patientId) return;
+    const traceOnly = params.get('tab') === 'disinfection';
     let alive = true;
     void db.encounters.get(linkedEncounterId).then((target) => {
       if (!alive) return;
       if (target && target.patientId === patientId) {
-        setRecordTarget(target);
-        setRecordOpen(true);
+        if (!traceOnly) {
+          setRecordTarget(target);
+          setRecordOpen(true);
+        }
       } else {
         toast('关联病历不存在，或不属于当前患者。', 'error');
       }
-      const next = new URLSearchParams(window.location.search);
-      next.delete('encounterId');
-      setParams(next, { replace: true });
+      // 消毒追溯需要保留 encounterId 作为本次就诊筛选；其他入口仍消费一次并清理。
+      if (!traceOnly || !target || target.patientId !== patientId) {
+        const next = new URLSearchParams(window.location.search);
+        next.delete('encounterId');
+        setParams(next, { replace: true });
+      }
     });
     return () => { alive = false; };
-  }, [linkedEncounterId, patientId, setParams, toast]);
+  }, [linkedEncounterId, patientId, params, setParams, toast]);
 
   useEffect(() => {
     if (!patient?.id) return;
@@ -511,7 +527,7 @@ export function PatientDetailPage() {
                   </button>
                 ))}
               </nav>
-              <button type="button" className="patient-profile-tab-settings" title="病历与同意书设置" aria-label="病历与同意书设置" onClick={() => navigate('/management/records')}><Settings2 size={16} /></button>
+              <button type="button" className="patient-profile-tab-settings" title="病历字段与模板设置" aria-label="病历字段与模板设置" onClick={() => navigate('/management/records')}><Settings2 size={16} /></button>
             </div>
             <div className="patient-profile-quick-links" aria-label="患者模块快捷入口">
               <button type="button" onClick={() => changeTab('follow')}>随访与提醒</button>
@@ -589,14 +605,52 @@ export function PatientDetailPage() {
                   </label>
                 </div>
                 <div className="visit-history-toolbar-right">
-                  <div className="visit-date-range">
-                    <span>日期：</span>
-                    <DateTimePicker aria-label="就诊开始日期" trigger="input" value={visitDateFrom} onChange={(next) => setVisitDateFrom(next)} />
-                    <em>→</em>
-                    <DateTimePicker aria-label="就诊结束日期" trigger="input" value={visitDateTo} onChange={(next) => setVisitDateTo(next)} />
+                  <div className={`visit-date-range${visitDateFrom || visitDateTo ? ' has-value' : ''}`} aria-label="就诊日期范围">
+                    <CalendarDays size={15} className="visit-date-range-leading-icon" aria-hidden="true" />
+                    <DateTimePicker
+                      aria-label="就诊开始日期"
+                      trigger="input"
+                      className="visit-date-input"
+                      placeholder="开始日期"
+                      value={visitDateFrom}
+                      max={visitDateTo || undefined}
+                      onChange={(next) => setVisitDateFrom(next)}
+                    />
+                    <span className="visit-date-range-separator"><ChevronRight size={13} /></span>
+                    <DateTimePicker
+                      aria-label="就诊结束日期"
+                      trigger="input"
+                      className="visit-date-input"
+                      placeholder="结束日期"
+                      value={visitDateTo}
+                      min={visitDateFrom || undefined}
+                      onChange={(next) => setVisitDateTo(next)}
+                    />
+                    {(visitDateFrom || visitDateTo) && (
+                      <button
+                        type="button"
+                        className="visit-date-range-clear"
+                        aria-label="清空就诊日期范围"
+                        title="清空日期"
+                        onClick={() => {
+                          setVisitDateFrom('');
+                          setVisitDateTo('');
+                          setVisitFilter({ from: '', to: '' });
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
-                  <Button size="sm" variant="primary" onClick={() => setVisitFilter({ from: visitDateFrom, to: visitDateTo })}>查询</Button>
-                  <Button size="sm" onClick={() => { setVisitDateFrom(''); setVisitDateTo(''); setVisitFilter({ from: '', to: '' }); }}>重置</Button>
+                  <Button size="sm" variant="primary" icon={<Search size={14} />} onClick={() => setVisitFilter({ from: visitDateFrom, to: visitDateTo })}>查询</Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="visit-filter-reset"
+                    icon={<RotateCcw size={13} />}
+                    disabled={!visitDateFrom && !visitDateTo && !visitFilter.from && !visitFilter.to}
+                    onClick={() => { setVisitDateFrom(''); setVisitDateTo(''); setVisitFilter({ from: '', to: '' }); }}
+                  >重置</Button>
                 </div>
               </div>
 
@@ -830,7 +884,7 @@ export function PatientDetailPage() {
               <div className="patient-assets-toolbar">
                 <div className="patient-assets-actions">
                   <button type="button" className="patient-assets-btn primary" onClick={() => setAssetUploadOpen(true)}><Plus size={13} />影像上传</button>
-                  <button type="button" className="patient-assets-btn capture" title="本机不支持影像设备直采，请使用「影像上传」导入文件" onClick={() => toast('本机不支持影像设备直采，请使用「影像上传」导入文件。', 'info')}>影像采集</button>
+                  <button type="button" className="patient-assets-btn capture" title="前往设置查看影像设备接入与文件导入方式" onClick={() => navigate('/management/integrations')}>影像采集 / 设备接入</button>
                   <div className="patient-assets-batch">
                     <button type="button" className="patient-assets-btn batch" onClick={() => setAssetBatchMenuOpen((open) => !open)}>批量操作 <ChevronDown size={12} /></button>
                     {assetBatchMenuOpen && (
@@ -889,6 +943,8 @@ export function PatientDetailPage() {
             </RecordPanel>
           )}
 
+          {tab === 'disinfection' && <PatientDisinfectionTrace patientId={patient.id} encounterId={linkedEncounterId ?? undefined} />}
+
           {tab === 'finance' && (
             <ChargeManagementPanel patientId={patient.id} onAddCharge={openPricing} />
           )}
@@ -912,10 +968,8 @@ export function PatientDetailPage() {
             </RecordPanel>
           )}
 
-          {tab === 'membership' && <MembershipPanel patient={patient} />}
+          {tab === 'membership' && <MembershipPanel patient={patient} onGoToFinance={() => changeTab('finance')} />}
           {tab === 'consultations' && <ConsultationPanel patient={patient} />}
-          {tab === 'consents' && <UnavailablePanel title="知情同意书" description="目前仅维护同意书文本模板，没有患者签署、签名或时间戳记录，因此不能将模板视为已签署文件。" action={<Button size="sm" onClick={() => navigate('/management/records')}>前往同意书模板设置</Button>} />}
-          {tab === 'ai' && <UnavailablePanel title="AI诊断" description="AI 诊断服务尚未接入，不会生成模拟诊断结果。" />}
           {tab === 'consumables' && <UnavailablePanel title="技耗收费" description="患者级耗材计费与技耗分离尚未接入；真实诊疗收费请查看“收费管理”。" action={<Button size="sm" onClick={() => changeTab('finance')}>查看收费管理</Button>} />}
           {tab === 'prescriptions' && <UnavailablePanel title="处方管理" description="处方开具、药品配伍与签署功能尚未接入，当前不显示模拟处方。" />}
         </main>
@@ -1037,7 +1091,12 @@ export function PatientDetailPage() {
         onClose={() => setLabOpen(false)}
         onSaved={() => setLabOpen(false)}
       />
-      <AssetUploadModal open={assetUploadOpen} onClose={() => setAssetUploadOpen(false)} presetPatientId={patient.id} />
+      <AssetUploadModal
+        open={assetUploadOpen}
+        onClose={() => setAssetUploadOpen(false)}
+        presetPatientId={patient.id}
+        onImported={(asset) => { setAssetFilterTab('ALL'); setAssetPreview(asset); }}
+      />
       <AssetPreviewModal
         asset={assetPreview ?? undefined}
         assets={filteredAssets}

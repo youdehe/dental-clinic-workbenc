@@ -9,6 +9,11 @@ import {
   TREATMENT_CATEGORY_NAME,
 } from '@/domain/treatmentCatalog';
 import { DEFAULT_MATERIAL_CATALOG } from '@/domain/materialCatalogSeed';
+import { DEFAULT_LAB_PROJECTS } from '@/domain/labProject';
+import { CHARGE_CATALOG_20261214 } from '@/domain/chargeCatalog20261214';
+import { CHARGE_PRICE_BOOK, CHARGE_PRICE_BOOK_FILE_HASH, CHARGE_PRICE_BOOK_VERSION, type ChargePriceBookEntry } from '@/domain/chargePriceBook20261214';
+import type { ChargeItemKind } from '@/domain/types';
+import { suggestChargeKind } from '@/domain/chargeKindRules';
 
 const USERS: Array<Pick<User, 'id' | 'name' | 'role' | 'title' | 'initials' | 'color'>> = [
   { id: 'user-dentist', name: '林医生', role: 'DENTIST', title: '主治医师 · 牙周', initials: '林', color: '#2f6fed' },
@@ -43,6 +48,22 @@ export async function ensureSeedData(): Promise<void> {
       syncVersion: 1,
       periodontalThresholds: { attentionPpd: 4, deepPpd: 6, stableChangeMm: 1 },
     });
+  }
+  // 常见加工项目仅作为可编辑起点；门诊可停用、改名或补充自己的品牌与工艺。
+  if ((await db.labProjects.count()) === 0) {
+    const timestamp = nowIso();
+    await db.labProjects.bulkAdd(DEFAULT_LAB_PROJECTS.map((project, index) => ({
+      ...project,
+      id: `lab-project-default-${index + 1}`,
+      tenantId: TENANT_ID,
+      clinicId: CLINIC_ID,
+      active: true,
+      reviewStatus: 'CONFIRMED' as const,
+      source: 'SEED' as const,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      syncVersion: 1,
+    })));
   }
   const meta = await db.meta.get('initialized');
   if (!meta) {
@@ -135,18 +156,24 @@ export async function ensureSeedData(): Promise<void> {
       sortOrder: index,
       allowItemDiscount: true,
       allowOrderDiscount: true,
+      allowMembershipDiscount: true,
+      kind: 'SERVICE',
+      reviewStatus: 'CLINIC_CUSTOM',
       createdAt: timestamp,
       updatedAt: timestamp,
       syncVersion: 1,
     })) as TreatmentItem[]);
     await db.meta.put({ key: 'treatmentCatalog.default.v1', value: timestamp });
   }
+  await ensureChargeCatalog20261214();
+  await ensureChargePriceBook20261214();
   await ensureChargeMethods();
   await ensureChargePackages();
   await ensureRecordTemplateTypes();
   await ensureClinicalTemplates();
   await backfillClinicalTemplateFields();
   await ensureSpecialtyTemplates();
+  await dedupeSpecialtyTemplates();
   await ensureMaterialCatalog();
 }
 
@@ -221,6 +248,342 @@ async function ensureChargeCategories(): Promise<void> {
   if (migrated.length) await db.treatmentItems.bulkPut(migrated);
 }
 
+/** 将 2026-12-14 门诊价目表作为一次性默认目录补齐；不覆盖同名项目的门诊修改。 */
+export async function ensureChargeCatalog20261214(): Promise<{ imported: number; preserved: number; categoriesAdded: number }> {
+  const metaKey = 'treatmentCatalog.charge20261214.v1';
+  const completed = await db.meta.get(metaKey);
+  if (completed) return { imported: 0, preserved: CHARGE_CATALOG_20261214.length, categoriesAdded: 0 };
+
+  return db.transaction('rw', [db.chargeCategories, db.treatmentItems, db.meta], async () => {
+    const existingMeta = await db.meta.get(metaKey);
+    if (existingMeta) return { imported: 0, preserved: CHARGE_CATALOG_20261214.length, categoriesAdded: 0 };
+    const timestamp = nowIso();
+    const categories = await db.chargeCategories.toArray();
+    const categoryIds = new Map(TREATMENT_CATEGORIES.map((def) => [def.key, `cc-${def.key}`]));
+    let categoriesAdded = 0;
+    let categorySort = categories.reduce((max, item) => Math.max(max, item.sortOrder), -1);
+
+    for (const def of TREATMENT_CATEGORIES) {
+      const existing = categories.find((item) => item.name === def.name)
+        ?? categories.find((item) => item.id === `cc-${def.key}`);
+      if (existing) {
+        categoryIds.set(def.key, existing.id);
+        continue;
+      }
+      const category: ChargeCategory = {
+        id: createId('cc'),
+        tenantId: TENANT_ID,
+        clinicId: CLINIC_ID,
+        name: def.name,
+        sortOrder: ++categorySort,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        syncVersion: 1,
+      };
+      await db.chargeCategories.add(category);
+      categories.push(category);
+      categoryIds.set(def.key, category.id);
+      categoriesAdded += 1;
+    }
+
+    const existingItems = await db.treatmentItems.toArray();
+    const consumed = new Set<string>();
+    const groups = new Map<string, typeof CHARGE_CATALOG_20261214>();
+    for (const item of CHARGE_CATALOG_20261214) {
+      const categoryId = categoryIds.get(item.category);
+      if (!categoryId) throw new Error(`收费分类未初始化：${item.category}`);
+      const key = `${categoryId}\u0000${item.name.replace(/\s+/g, '').toLowerCase()}`;
+      const group = groups.get(key) ?? [];
+      group.push(item);
+      groups.set(key, group);
+    }
+
+    let imported = 0;
+    let preserved = 0;
+    let sortOrder = existingItems.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
+    for (const [identity, defs] of groups) {
+      const categoryId = identity.split('\u0000')[0];
+      const candidates = existingItems.filter((item) => item.category === categoryId
+        && item.name.replace(/\s+/g, '').toLowerCase() === defs[0].name.replace(/\s+/g, '').toLowerCase()
+        && !consumed.has(item.id));
+      for (const def of defs) {
+        const matched = candidates.find((item) => item.code.trim().toLowerCase() === def.code.toLowerCase()
+          && !consumed.has(item.id)) ?? candidates[0];
+        if (matched) {
+          consumed.add(matched.id);
+          preserved += 1;
+          // 仅校正最初四条占位项目的正式编码和单位；门诊改过编码后不再覆盖。
+          if (def.sourceRow && def.sourceRow <= 5 && /^EX00[1-4]$/i.test(matched.code.trim())) {
+            await db.treatmentItems.update(matched.id, {
+              code: def.code,
+              unit: def.unit,
+              updatedAt: timestamp,
+              syncVersion: matched.syncVersion + 1,
+            });
+          }
+          continue;
+        }
+        await db.treatmentItems.add({
+          ...baseCatalogFields(timestamp),
+          id: createId('ti'),
+          category: categoryId,
+          code: def.code,
+          name: def.name,
+          price: def.price,
+          unit: def.unit,
+          active: true,
+          sortOrder: sortOrder++,
+          allowItemDiscount: true,
+          allowOrderDiscount: true,
+        } as TreatmentItem);
+        imported += 1;
+      }
+    }
+    await db.meta.put({ key: metaKey, value: JSON.stringify({ at: timestamp, imported, preserved, categoriesAdded }) });
+    return { imported, preserved, categoriesAdded };
+  });
+}
+
+export interface ChargePriceBookImportSummary {
+  imported: number;
+  preserved: number;
+  categoriesAdded: number;
+  pendingPrice: number;
+  needsReview: number;
+  at?: string;
+}
+
+const PRICE_BOOK_META_KEY = `treatmentCatalog.${CHARGE_PRICE_BOOK_VERSION}`;
+const PRICE_BOOK_BASELINE_KEY = 'treatmentCatalog.charge20261214.v2.baseline';
+const PRICE_BOOK_DELETED_KEY = 'treatmentCatalog.charge20261214.deletedRows';
+
+export async function getDeletedPriceBookRows(): Promise<number[]> {
+  const meta = await db.meta.get(PRICE_BOOK_DELETED_KEY);
+  if (!meta) return [];
+  try {
+    const rows = JSON.parse(meta.value);
+    return Array.isArray(rows) ? rows.filter((row): row is number => Number.isInteger(row)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function markPriceBookRowDeleted(sourceRow: number): Promise<void> {
+  const rows = new Set(await getDeletedPriceBookRows());
+  rows.add(sourceRow);
+  await db.meta.put({ key: PRICE_BOOK_DELETED_KEY, value: JSON.stringify([...rows]) });
+}
+
+function normalizeCatalogCode(code: string): string {
+  const value = code.trim().toUpperCase();
+  return /^\d+$/.test(value) ? value.replace(/^0+/, '') || '0' : value;
+}
+
+function normalizeCatalogName(name: string): string {
+  return name.replace(/\s+/g, '').trim();
+}
+
+function officialItemFields(entry: ChargePriceBookEntry): Partial<TreatmentItem> {
+  return {
+    priceBookVersion: CHARGE_PRICE_BOOK_VERSION,
+    sourceFileHash: CHARGE_PRICE_BOOK_FILE_HASH,
+    sourceRow: entry.sourceRow,
+    continuedRows: entry.continuedRows,
+    sourceSection: entry.section,
+    sourceRawName: entry.rawName,
+    officialCode: entry.code,
+    sourcePriceText: entry.priceText,
+    level1PriceFen: entry.level1Fen,
+    level2PriceFen: entry.level2Fen,
+    level3PriceFen: entry.level3Fen,
+    serviceOutput: entry.serviceOutput,
+    priceComposition: entry.priceComposition,
+    addonText: entry.addonText,
+    extensionText: entry.extensionText,
+    pricingNote: entry.pricingNote,
+    exclusions: entry.exclusions,
+    pricingRole: entry.role,
+    parentSourceRow: entry.parentSourceRow,
+  };
+}
+
+/**
+ * 新物价表作为参考档案和缺失项目来源：
+ * 新建取一级价；已有项目只补来源资料，不覆盖现价、停用状态或门诊编码。
+ */
+export async function ensureChargePriceBook20261214(): Promise<ChargePriceBookImportSummary> {
+  await ensureChargeCategories();
+  const completed = await db.meta.get(PRICE_BOOK_META_KEY);
+  if (completed) {
+    try { return JSON.parse(completed.value) as ChargePriceBookImportSummary; } catch { /* 重新执行修复摘要 */ }
+  }
+
+  return db.transaction('rw', [db.chargeCategories, db.treatmentItems, db.meta], async () => {
+    const existingSummary = await db.meta.get(PRICE_BOOK_META_KEY);
+    if (existingSummary) {
+      try { return JSON.parse(existingSummary.value) as ChargePriceBookImportSummary; } catch { /* 继续修复 */ }
+    }
+    const timestamp = nowIso();
+    const categories = await db.chargeCategories.toArray();
+    const categoryIds = new Map<string, string>();
+    let categoriesAdded = 0;
+    for (const def of TREATMENT_CATEGORIES) {
+      const matched = categories.find((item) => item.id === `cc-${def.key}` || item.name === def.name);
+      if (matched) categoryIds.set(def.key, matched.id);
+    }
+    // 正常启动已补齐分类；直接调用本函数的测试或异常库在这里补建缺失分类。
+    let categorySort = categories.reduce((max, item) => Math.max(max, item.sortOrder), -1);
+    for (const def of TREATMENT_CATEGORIES) {
+      if (categoryIds.has(def.key)) continue;
+      const category: ChargeCategory = {
+        id: createId('cc'), tenantId: TENANT_ID, clinicId: CLINIC_ID, name: def.name,
+        sortOrder: ++categorySort, createdAt: timestamp, updatedAt: timestamp, syncVersion: 1,
+      };
+      await db.chargeCategories.add(category);
+      categoryIds.set(def.key, category.id);
+      categories.push(category);
+      categoriesAdded += 1;
+    }
+
+    const allItems = await db.treatmentItems.toArray();
+    let baselineIds: string[];
+    const baselineMeta = await db.meta.get(PRICE_BOOK_BASELINE_KEY);
+    if (baselineMeta) {
+      try { baselineIds = JSON.parse(baselineMeta.value) as string[]; } catch { baselineIds = allItems.map((item) => item.id); }
+    } else {
+      baselineIds = allItems.filter((item) => !item.priceBookVersion).map((item) => item.id);
+      await db.meta.put({ key: PRICE_BOOK_BASELINE_KEY, value: JSON.stringify(baselineIds) });
+    }
+    const baseline = new Set(baselineIds);
+    const deletedRows = new Set(await getDeletedPriceBookRows());
+    const consumed = new Set<string>();
+    let sortOrder = allItems.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
+    let imported = 0;
+    let preserved = 0;
+
+    for (const entry of CHARGE_PRICE_BOOK) {
+      if (deletedRows.has(entry.sourceRow)) continue;
+      const categoryId = categoryIds.get(entry.suggestedCategory)!;
+      const codeKey = normalizeCatalogCode(entry.code);
+      const nameKey = normalizeCatalogName(entry.name);
+      const sourceMatched = allItems.find((item) => item.priceBookVersion
+        && (item.sourceFileHash === CHARGE_PRICE_BOOK_FILE_HASH
+          || (!item.sourceFileHash && item.priceBookVersion.startsWith('2026-12-14-')))
+        && item.sourceRow === entry.sourceRow && !consumed.has(item.id));
+      const candidates = allItems.filter((item) => !consumed.has(item.id)
+        // 已有明确来源行的记录只能由该行接管，不能被同名父项或其他行兜底消费。
+        && !(item.priceBookVersion && item.sourceRow !== undefined && item.sourceRow !== entry.sourceRow));
+      const matched = sourceMatched
+        ?? candidates.find((item) => normalizeCatalogName(item.name) === nameKey
+          && normalizeCatalogCode(item.code) === codeKey)
+        ?? candidates.find((item) => item.category === categoryId
+          && normalizeCatalogName(item.name) === nameKey);
+
+      if (matched) {
+        consumed.add(matched.id);
+        preserved += 1;
+        const fields = officialItemFields(entry);
+        const next: TreatmentItem = {
+          ...matched,
+          ...fields,
+          name: [207, 216, 237, 260].includes(entry.sourceRow)
+            && (matched.name === entry.rawName?.replace(/\s+/g, '').replace(/-儿童（加收）$/, '')
+              || (entry.sourceRow === 207 || entry.sourceRow === 216) && matched.name.endsWith('-儿童（加'))
+            && entry.name.endsWith('（加收）') ? entry.name : matched.name,
+          code: matched.code,
+          unit: matched.unit,
+          price: matched.price,
+          active: matched.active,
+          kind: matched.kind ?? 'SERVICE',
+          reviewStatus: matched.reviewStatus === 'PRICE_PENDING' && matched.price > 0 && entry.level1Fen !== undefined
+            ? 'OFFICIAL'
+            : (matched.reviewStatus === 'NEEDS_REVIEW' || !matched.reviewStatus ? 'OFFICIAL' : matched.reviewStatus),
+          allowMembershipDiscount: matched.allowMembershipDiscount ?? true,
+          updatedAt: timestamp,
+          syncVersion: matched.syncVersion + 1,
+        };
+        // 首次匹配的旧价仅作参考；已导入且通过编辑完成定价的项目，重跑不得重新锁定。
+        if (entry.level1Fen === undefined && (!matched.priceBookVersion || matched.reviewStatus === 'PRICE_PENDING')) {
+          next.reviewStatus = 'PRICE_PENDING';
+        }
+        await db.treatmentItems.put(next);
+        continue;
+      }
+
+      const hasPrice = entry.level1Fen !== undefined;
+      const item: TreatmentItem = {
+        ...baseCatalogFields(timestamp),
+        id: createId('ti'),
+        category: categoryId,
+        code: entry.code,
+        name: entry.name,
+        price: hasPrice ? entry.level1Fen! / 100 : 0,
+        unit: entry.unit || '次',
+        active: true,
+        sortOrder: sortOrder++,
+        allowItemDiscount: true,
+        allowOrderDiscount: true,
+        allowMembershipDiscount: true,
+        kind: 'SERVICE',
+        reviewStatus: hasPrice ? 'OFFICIAL' : 'PRICE_PENDING',
+        ...officialItemFields(entry),
+      };
+      await db.treatmentItems.add(item);
+      allItems.push(item);
+      consumed.add(item.id);
+      imported += 1;
+    }
+
+    let needsReview = 0;
+    for (const item of allItems) {
+      if (!baseline.has(item.id) || item.priceBookVersion || consumed.has(item.id)) continue;
+      if (item.reviewStatus === 'OFFICIAL' || item.catalogReviewedAt || item.kindConfirmedBy) continue;
+      if ((item.kind ?? 'UNCONFIRMED') !== 'UNCONFIRMED') continue;
+      if (item.reviewStatus === 'NEEDS_REVIEW') continue;
+      needsReview += 1;
+      const kind: ChargeItemKind = item.kind === 'MEMBERSHIP' || item.category === categoryIds.get('member')
+        ? 'MEMBERSHIP'
+        : item.kind === 'OTHER' ? 'OTHER' : 'UNCONFIRMED';
+      const categoryName = categories.find((category) => category.id === item.category)?.name;
+      const canSuggest = (item.kind ?? 'UNCONFIRMED') === 'UNCONFIRMED'
+        && item.kindConfirmedBy !== 'CLINIC_MANUAL' && !item.catalogReviewedAt;
+      const suggestion = kind === 'UNCONFIRMED' && canSuggest ? suggestChargeKind(item, categoryName) : undefined;
+      await db.treatmentItems.update(item.id, {
+        kind: suggestion?.kind ?? kind,
+        reviewStatus: 'NEEDS_REVIEW',
+        allowMembershipDiscount: item.allowMembershipDiscount ?? true,
+        ...(suggestion ? {
+          kindConfirmedBy: 'SYSTEM_RULE',
+          kindConfirmedAt: timestamp,
+          kindConfirmedByUserId: undefined,
+          kindRuleVersion: suggestion.ruleVersion,
+          kindRuleReason: suggestion.reason,
+        } : {}),
+        updatedAt: timestamp,
+        syncVersion: item.syncVersion + 1,
+      });
+    }
+
+    const pendingPrice = await db.treatmentItems.filter((item) => item.reviewStatus === 'PRICE_PENDING').count();
+    const summary: ChargePriceBookImportSummary = {
+      imported, preserved, categoriesAdded, pendingPrice, needsReview, at: timestamp,
+    };
+    await db.meta.put({ key: PRICE_BOOK_META_KEY, value: JSON.stringify(summary) });
+    return summary;
+  });
+}
+
+function baseCatalogFields(timestamp: string) {
+  return {
+    tenantId: TENANT_ID,
+    clinicId: CLINIC_ID,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    deletedAt: null,
+    syncVersion: 1,
+  };
+}
+
 async function ensureChargeMethods(): Promise<void> {
   const timestamp = nowIso();
   if (!(await db.meta.get('chargeMethods.default.v1')) && (await db.chargeMethods.count()) === 0) {
@@ -247,15 +610,14 @@ async function ensureChargeMethods(): Promise<void> {
   if (duplicated.length) await db.chargeMethods.bulkDelete(duplicated.map((item) => item.id));
 }
 
-async function ensureChargePackages(): Promise<void> {
+export async function ensureChargePackages(): Promise<void> {
   const timestamp = nowIso();
+  const items = await db.treatmentItems.toArray();
   if (!(await db.meta.get('chargePackages.default.v1')) && (await db.chargePackages.count()) === 0) {
-    const items = await db.treatmentItems.toArray();
-    const byCode = new Map(items.map((item) => [item.code, item]));
     const packages = DEFAULT_CHARGE_PACKAGES
       .map((pack, index) => {
-        const lines = pack.codes
-          .map((code) => byCode.get(code))
+        const lines = pack.itemNames
+          .map((name) => items.find((item) => item.name.replace(/\s+/g, '') === name.replace(/\s+/g, '')))
           .filter((item): item is TreatmentItem => !!item)
           .map((item) => ({ itemId: item.id, quantity: 1 }));
         if (!lines.length) return null;
@@ -273,8 +635,27 @@ async function ensureChargePackages(): Promise<void> {
       })
       .filter((item): item is ChargePackage => !!item);
     if (packages.length) await db.chargePackages.bulkAdd(packages);
+  } else if (!(await db.meta.get('chargePackages.default.v2'))) {
+    // v2只补一次新增组合；之后门诊删除或修改默认组合不再自动恢复。
+    const existing = await db.chargePackages.toArray();
+    const existingNames = new Set(existing.map((pack) => pack.name.replace(/\s+/g, '')));
+    const missing = DEFAULT_CHARGE_PACKAGES.filter((pack) => !existingNames.has(pack.name.replace(/\s+/g, '')))
+      .map((pack, index) => {
+        const lines = pack.itemNames
+          .map((name) => items.find((item) => item.name.replace(/\s+/g, '') === name.replace(/\s+/g, '') && item.active))
+          .filter((item): item is TreatmentItem => !!item)
+          .map((item) => ({ itemId: item.id, quantity: 1 }));
+        if (!lines.length) return null;
+        return {
+          id: createId('cp'), tenantId: TENANT_ID, clinicId: CLINIC_ID, name: pack.name, lines,
+          sortOrder: existing.length + index, createdAt: timestamp, updatedAt: timestamp, syncVersion: 1,
+        } as ChargePackage;
+      })
+      .filter((pack): pack is ChargePackage => !!pack);
+    if (missing.length) await db.chargePackages.bulkAdd(missing);
   }
   await db.meta.put({ key: 'chargePackages.default.v1', value: timestamp });
+  await db.meta.put({ key: 'chargePackages.default.v2', value: timestamp });
   // 初始化被中断时可能重复写入同名组合，这里按名称去重。
   const packages = await db.chargePackages.orderBy('sortOrder').toArray();
   const seen = new Set<string>();
@@ -923,4 +1304,33 @@ async function ensureSpecialtyTemplates() {
     })) as RecordTemplate[]);
   }
   await db.meta.put({ key: SPECIALTY_TEMPLATE_PACK_KEY, value: timestamp });
+}
+
+// 历史版本切换过导入标记，同一批专业模板可能被写入两次，导致列表出现同名重复。
+// 按「名称」归并：每个专业模板名只保留最近更新的一条，其余删除；门诊手动新增的其他名称模板不受影响。
+const SPECIALTY_TEMPLATE_DEDUPE_KEY = 'recordTemplatePack.specialty.dedupe.v2';
+
+async function dedupeSpecialtyTemplates() {
+  if (await db.meta.get(SPECIALTY_TEMPLATE_DEDUPE_KEY)) return;
+  const names = new Set(SPECIALTY_TEMPLATES.map((item) => item.name));
+  const all = await db.recordTemplates.toArray();
+  const grouped = new Map<string, RecordTemplate[]>();
+  for (const item of all) {
+    if (!names.has(item.name)) continue;
+    const list = grouped.get(item.name) ?? [];
+    list.push(item);
+    grouped.set(item.name, list);
+  }
+  const removeIds: string[] = [];
+  grouped.forEach((list) => {
+    if (list.length < 2) return;
+    // 保留最近编辑的一条，避免丢掉门诊对模板内容的修改。
+    const sorted = [...list].sort((a, b) => {
+      const byUpdated = (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+      return byUpdated !== 0 ? byUpdated : (b.createdAt ?? '').localeCompare(a.createdAt ?? '');
+    });
+    removeIds.push(...sorted.slice(1).map((item) => item.id));
+  });
+  if (removeIds.length) await db.recordTemplates.bulkDelete(removeIds);
+  await db.meta.put({ key: SPECIALTY_TEMPLATE_DEDUPE_KEY, value: nowIso() });
 }

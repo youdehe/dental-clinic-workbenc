@@ -8,15 +8,44 @@ import { getAssetMediaKind } from '@/services/imagingGalleryService';
 import { EmptyState } from '@/components/ui';
 import { DicomSeriesViewer } from '@/components/DicomSeriesViewer';
 import { ScanModelViewer } from '@/components/ScanModelViewer';
-import { getScanViewerKind } from '@/services/scanArchiveService';
+import { getScanViewerKind, detectDicomSelection, detectModelSelection, type ScanViewerKind } from '@/services/scanArchiveService';
 
-export function AssetViewer({ asset }: { asset: ClinicalAsset }) {
+interface AssetViewerProps {
+  asset: ClinicalAsset;
+  infoOpen?: boolean;
+  onToggleInfo?: () => void;
+}
+
+export function AssetViewer({ asset, infoOpen, onToggleInfo }: AssetViewerProps) {
   const kind = getAssetMediaKind(asset);
-  const scanKind = getScanViewerKind(asset);
+  const configuredKind = getScanViewerKind(asset);
+  const [detectedKind, setDetectedKind] = useState<ScanViewerKind>('unsupported');
+  const scanKind = configuredKind === 'unsupported' ? detectedKind : configuredKind;
+
+  useEffect(() => {
+    let alive = true;
+    setDetectedKind('unsupported');
+    if (configuredKind !== 'unsupported' || !asset.fileName.toLowerCase().endsWith('.zip')) return;
+    void (async () => {
+      try {
+        const blob = await getAssetBlob(asset);
+        if (!blob || !alive) return;
+        const file = new File([blob], asset.fileName, { type: 'application/zip' });
+        const model = await detectModelSelection([file]);
+        if (!alive) return;
+        if (model.isModel) { setDetectedKind('model'); return; }
+        const dicom = await detectDicomSelection([file]);
+        if (alive && dicom.isDicom) setDetectedKind('dicom');
+      } catch {
+        // 无法预读时保留原件下载入口，不阻断资料查看。
+      }
+    })();
+    return () => { alive = false; };
+  }, [asset, configuredKind]);
 
   if (kind === 'image') return <ImageAssetViewer asset={asset} />;
-  if (scanKind === 'model') return <ScanModelViewer asset={asset} />;
-  if (scanKind === 'dicom') return <DicomSeriesViewer asset={asset} />;
+  if (scanKind === 'model') return <ScanModelViewer asset={asset} infoOpen={infoOpen} onToggleInfo={onToggleInfo} />;
+  if (scanKind === 'dicom') return <DicomSeriesViewer asset={asset} infoOpen={infoOpen} onToggleInfo={onToggleInfo} />;
   if (kind === 'pdf') return <PdfViewer asset={asset} />;
 
   return <EmptyState

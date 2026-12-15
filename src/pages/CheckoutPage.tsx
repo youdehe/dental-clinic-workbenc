@@ -5,6 +5,7 @@ import { Check, Plus, Printer, ReceiptText, Settings2, Trash2 } from 'lucide-rea
 import { db } from '@/data/db';
 import type { FinancePaymentMethod } from '@/domain/types';
 import { VISIT_TYPE_LABELS } from '@/domain/labels';
+import { CHARGE_KIND_LABELS, chargeDisplayGroup, resolveBillItemReceivedFen, summarizeChargeDisplayGroups } from '@/domain/chargePricing';
 import { ageFromBirthDate, formatDate } from '@/services/id';
 import { useSession } from '@/services/session';
 import { formatMoneyFen, parseAmountToFen } from '@/services/financeService';
@@ -14,7 +15,8 @@ import {
 } from '@/services/checkoutService';
 import { getMemberAccount, pointsDiscountForRedemption } from '@/services/memberWalletService';
 import { getMemberSettings } from '@/services/membershipService';
-import type { MemberAccount, MemberSettings } from '@/domain/types';
+import { getUsableCouponEvaluations } from '@/services/couponService';
+import type { CouponInstance, MemberAccount, MemberSettings } from '@/domain/types';
 import { Button, EmptyState, Modal, useToast } from '@/components/ui';
 import { ToothQuadrantMap } from '@/components/ToothQuadrant';
 
@@ -54,8 +56,10 @@ function newPayment(methodName: string, amountFen = 0): PaymentRowDraft {
  * 收费结算弹窗。所有业务页面共用，不改变底层应收单与财务流水数据。
  * billId 为空时不展示；关闭后由调用方清空。
  */
-export function CheckoutModal({ billId, onClose }: {
+export function CheckoutModal({ billId, initialCouponInstanceId, onClose }: {
   billId?: string | null;
+  /** 从患者券包进入时预选；最终可用性与抵扣金额仍由结算服务复核。 */
+  initialCouponInstanceId?: string | null;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -87,6 +91,8 @@ export function CheckoutModal({ billId, onClose }: {
   const [usePoints, setUsePoints] = useState(false);
   const [pointsInput, setPointsInput] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState('');
+  const [couponOptions, setCouponOptions] = useState<Array<{ coupon: CouponInstance; evaluation: Awaited<ReturnType<typeof getUsableCouponEvaluations>>[number]['evaluation'] }>>([]);
+  const [selectedCouponId, setSelectedCouponId] = useState('');
 
   const rows = useMemo(() => bill?.items.map((item, index) => ({
     item,
@@ -104,8 +110,9 @@ export function CheckoutModal({ billId, onClose }: {
     setInitializedFor('');
     setError('');
     setUseBalance(false); setBalanceAmount(''); setUsePoints(false); setPointsInput('');
+    setSelectedCouponId(initialCouponInstanceId ?? ''); setCouponOptions([]);
     setIdempotencyKey(crypto.randomUUID());
-  }, [billId]);
+  }, [billId, initialCouponInstanceId]);
 
   useEffect(() => {
     if (!billRaw?.patientId) { setMemberAccount(undefined); setMemberSettings(undefined); return; }
@@ -129,12 +136,51 @@ export function CheckoutModal({ billId, onClose }: {
   }, [bill, rows, defaultMethod, initializedFor]);
 
   const outstanding = bill ? billOutstandingFen(bill) : 0;
+  const kindSummaries = useMemo(() => {
+    const items = bill?.items ?? [];
+    const receivedAmounts = resolveBillItemReceivedFen(items, bill?.receivedFen, bill?.totalFen);
+    return summarizeChargeDisplayGroups(items.map((item) => ({
+      kind: item.kind,
+      originalFen: item.unitPriceFen * item.quantity,
+      amountFen: item.amountFen,
+      quantity: item.quantity,
+    }))).map((group) => ({
+      ...group,
+      receivedFen: items.reduce((sum, item, index) => (
+        chargeDisplayGroup(item.kind) === group.group ? sum + receivedAmounts[index] : sum
+      ), 0),
+      outstandingFen: items.reduce((sum, item, index) => (
+        chargeDisplayGroup(item.kind) === group.group
+          ? sum + Math.max(0, item.amountFen - receivedAmounts[index]) : sum
+      ), 0),
+    })).filter((group) => group.itemCount > 0);
+  }, [bill]);
   const selectableRows = rows.filter(({ outstanding: itemOutstanding }) => itemOutstanding > 0);
   const allSelectableChecked = selectableRows.length > 0 && selectableRows.every(({ key }) => selections[key]?.checked);
   const selectedRows = rows.filter(({ key, outstanding: itemOutstanding }) => (
     selections[key]?.checked && itemOutstanding > 0
   ));
   const selectedOutstandingFen = selectedRows.reduce((sum, row) => sum + row.outstanding, 0);
+  useEffect(() => {
+    if (!billRaw?.patientId || !selectedRows.length) { setCouponOptions([]); return; }
+    let alive = true;
+    const memberDiscountUsed = selectedRows.some((row) => {
+      if (row.item.packageDiscountPercent !== undefined) return row.item.packageDiscountPercent < 100;
+      if (row.item.membershipDiscountPercent !== undefined) return row.item.membershipDiscountPercent < 100;
+      return row.item.membershipDiscountAllowed !== false;
+    });
+    void getUsableCouponEvaluations(billRaw.patientId, selectedRows.map((row) => ({
+      key: row.key, treatmentItemId: row.item.treatmentItemId, code: row.item.code,
+      category: row.item.category, outstandingFen: row.outstanding,
+    })), memberDiscountUsed).then((options) => { if (alive) setCouponOptions(options); }).catch(() => { if (alive) setCouponOptions([]); });
+    return () => { alive = false; };
+  }, [billRaw?.patientId, billRaw?.receivedFen, selectedOutstandingFen, selectedRows.map((row) => row.key).join('|')]);
+  const selectedCouponOption = couponOptions.find((option) => option.coupon.id === selectedCouponId && option.evaluation.available);
+  const selectedCouponUnavailable = selectedCouponId
+    ? couponOptions.find((option) => option.coupon.id === selectedCouponId && !option.evaluation.available)
+    : undefined;
+  const couponDiscountFen = selectedCouponOption?.evaluation.discountFen ?? 0;
+  const amountAfterCouponFen = Math.max(0, selectedOutstandingFen - couponDiscountFen);
   const cashPaymentFen = payments.reduce((sum, payment) => (
     sum + (payment.amount.trim() === '' ? 0 : parseAmountToFen(payment.amount) ?? 0)
   ), 0);
@@ -144,20 +190,41 @@ export function CheckoutModal({ billId, onClose }: {
     ? (() => { try { return pointsDiscountForRedemption(pointsUsed, memberSettings.pointsPerYuanForRedemption); } catch { return 0; } })()
     : 0;
   const paymentTotalFen = cashPaymentFen + balanceFen + pointsDiscountFen;
-  const allocations = allocatePaymentSequentially(paymentTotalFen, selectedRows.map(({ key, outstanding: itemOutstanding }) => ({
-    itemKey: key,
-    outstandingFen: itemOutstanding,
-  })));
+  const couponAllocationByKey = new Map(selectedCouponOption?.evaluation.allocations.map((row) => [row.itemKey, row.amountFen]) ?? []);
+  const allocations = selectedCouponOption
+    ? selectedRows.map(({ key, outstanding: itemOutstanding }) => ({
+      itemKey: key,
+      // 0 元行表示该项目由券全额核销，也用于向后端明确本次勾选范围。
+      amountFen: Math.max(0, itemOutstanding - (couponAllocationByKey.get(key) ?? 0)),
+    }))
+    : allocatePaymentSequentially(paymentTotalFen, selectedRows.map(({ key, outstanding: itemOutstanding }) => ({
+      itemKey: key,
+      outstandingFen: itemOutstanding,
+    })));
   const allocatedByKey = new Map(allocations.map((allocation) => [allocation.itemKey, allocation.amountFen]));
-  const remainingAfterFen = Math.max(0, outstanding - paymentTotalFen);
-  const selectedUnallocatedFen = Math.max(0, selectedOutstandingFen - paymentTotalFen);
-  const overPayment = paymentTotalFen > selectedOutstandingFen;
+  const remainingAfterFen = Math.max(0, outstanding - paymentTotalFen - couponDiscountFen);
+  const selectedUnallocatedFen = Math.max(0, amountAfterCouponFen - paymentTotalFen);
+  const overPayment = paymentTotalFen > amountAfterCouponFen;
   const isPaid = bill?.status === 'PAID' || outstanding <= 0;
-  const maxPointsDiscountFen = memberSettings ? Math.floor(selectedOutstandingFen * memberSettings.maxRedeemPercent / 100) : 0;
+  const maxPointsDiscountFen = memberSettings ? Math.floor(amountAfterCouponFen * memberSettings.maxRedeemPercent / 100) : 0;
   const pointsUnit = memberSettings?.pointsPerYuanForRedemption ?? 100;
   const maxPointsByPercent = Math.floor(maxPointsDiscountFen / 100) * pointsUnit;
   const maxUsablePoints = Math.min(memberAccount?.points ?? 0, maxPointsByPercent);
   const memberEnabled = !!memberSettings && (memberSettings.redeemEnabled || (memberAccount?.balanceFen ?? 0) > 0);
+
+  useEffect(() => {
+    if (!selectedCouponOption) return;
+    const cashDue = Math.max(0, amountAfterCouponFen - balanceFen - pointsDiscountFen);
+    setPayments((before) => {
+      if (!before.length) return cashDue > 0 ? [newPayment(defaultMethod, cashDue)] : [];
+      return [
+        { ...before[0], amount: cashDue > 0 ? (cashDue / 100).toFixed(2) : '' },
+        ...before.slice(1).map((row) => ({ ...row, amount: '' })),
+      ];
+    });
+    // 只在选券或券分摊变化时自动收齐，避免覆盖用户手动编辑的多笔支付。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCouponId, couponDiscountFen]);
 
   const setItemChecked = (key: string, checked: boolean) => {
     setSelections((before) => ({ ...before, [key]: { checked } }));
@@ -174,11 +241,11 @@ export function CheckoutModal({ billId, onClose }: {
   };
 
   const syncPaymentToSelected = () => {
-    if (selectedOutstandingFen <= 0) {
+    if (amountAfterCouponFen <= 0 && !selectedCouponOption) {
       setError('请先勾选至少一个待收款项目。');
       return;
     }
-    const cashDue = Math.max(0, selectedOutstandingFen - balanceFen - pointsDiscountFen);
+    const cashDue = Math.max(0, amountAfterCouponFen - balanceFen - pointsDiscountFen);
     setPayments((before) => {
       if (!before.length) return cashDue > 0 ? [newPayment(defaultMethod, cashDue)] : [];
       const [first, ...rest] = before;
@@ -191,10 +258,10 @@ export function CheckoutModal({ billId, onClose }: {
   };
 
   const applyFullBalance = () => {
-    const usable = Math.min(memberAccount?.balanceFen ?? 0, selectedOutstandingFen - pointsDiscountFen);
+    const usable = Math.min(memberAccount?.balanceFen ?? 0, amountAfterCouponFen - pointsDiscountFen);
     setUseBalance(true);
     setBalanceAmount(usable > 0 ? (usable / 100).toFixed(2) : '');
-    const cashDue = Math.max(0, selectedOutstandingFen - usable - pointsDiscountFen);
+    const cashDue = Math.max(0, amountAfterCouponFen - usable - pointsDiscountFen);
     setPayments((before) => {
       const rest = before.slice(1).map((row) => ({ ...row, amount: '' }));
       if (!before.length) return cashDue > 0 ? [newPayment(defaultMethod, cashDue)] : [];
@@ -207,7 +274,7 @@ export function CheckoutModal({ billId, onClose }: {
     setUsePoints(true);
     setPointsInput(String(usable));
     const nextDiscount = usable / pointsUnit * 100;
-    const cashDue = Math.max(0, selectedOutstandingFen - balanceFen - nextDiscount);
+    const cashDue = Math.max(0, amountAfterCouponFen - balanceFen - nextDiscount);
     setPayments((before) => {
       if (!before.length) return cashDue > 0 ? [newPayment(defaultMethod, cashDue)] : [];
       return [{ ...before[0], amount: cashDue > 0 ? (cashDue / 100).toFixed(2) : '' }, ...before.slice(1).map((row) => ({ ...row, amount: '' }))];
@@ -220,7 +287,7 @@ export function CheckoutModal({ billId, onClose }: {
   };
 
   const addPaymentRow = () => {
-    const unallocated = Math.max(0, selectedOutstandingFen - paymentTotalFen);
+    const unallocated = Math.max(0, amountAfterCouponFen - paymentTotalFen);
     setPayments((before) => [...before, newPayment(defaultMethod, unallocated)]);
   };
 
@@ -237,8 +304,16 @@ export function CheckoutModal({ billId, onClose }: {
       setError('请至少勾选一个待收款项目。');
       return;
     }
-    if (paymentTotalFen <= 0) {
-      setError('请填写大于 0 的本次收款金额，或使用会员余额 / 积分。');
+    if (paymentTotalFen <= 0 && couponDiscountFen <= 0) {
+      setError('请填写大于 0 的本次收款金额，或使用会员余额 / 积分 / 优惠券。');
+      return;
+    }
+    if (selectedCouponId && (!selectedCouponOption || couponDiscountFen <= 0)) {
+      setError('所选优惠券不适用于当前勾选项目，请查看不可用原因或重新选择。');
+      return;
+    }
+    if (selectedCouponOption && (overPayment || selectedUnallocatedFen > 0 || balanceFen > amountAfterCouponFen - pointsDiscountFen)) {
+      setError('使用优惠券时，所勾选项目必须按券后金额一次结清；请点击“按券后金额收齐”。');
       return;
     }
     if (payments.some((payment) => payment.amount.trim() !== '' && parseAmountToFen(payment.amount) === null)) {
@@ -272,9 +347,10 @@ export function CheckoutModal({ billId, onClose }: {
           balanceFen,
           pointsUsed,
           idempotencyKey,
+          couponInstanceId: selectedCouponOption?.coupon.id,
         },
       });
-      toast(`已核销 ${formatMoneyFen(paymentTotalFen)} 元${paymentTotalFen < outstanding ? '，剩余部分保留为欠费' : ''}`);
+      toast(`已核销 ${formatMoneyFen(paymentTotalFen + couponDiscountFen)} 元${couponDiscountFen ? `（券抵 ${formatMoneyFen(couponDiscountFen)}）` : ''}${paymentTotalFen + couponDiscountFen < outstanding ? '，剩余部分保留为欠费' : ''}`);
       onClose();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : '收款失败';
@@ -395,7 +471,13 @@ export function CheckoutModal({ billId, onClose }: {
                   {rows.map(({ item, key, outstanding: itemOutstanding }) => {
                     const selection = selections[key] ?? { checked: false };
                     const paid = item.receivedFen ?? 0;
-                    const discount = Math.max(0, item.unitPriceFen * item.quantity - item.amountFen);
+                    const hasChargeSnapshot = item.treatmentItemId !== undefined || item.itemDiscountAllowed !== undefined
+                      || item.orderDiscountAllowed !== undefined || item.membershipDiscountAllowed !== undefined;
+                    const discount = hasChargeSnapshot
+                      ? Math.max(0, item.unitPriceFen * item.quantity - item.amountFen)
+                      : Math.max(0, item.unitPriceFen * item.quantity
+                        - Math.round(item.unitPriceFen * item.quantity * (item.discountPercent ?? 100) / 100));
+                    const kindLabel = CHARGE_KIND_LABELS[item.kind ?? 'LEGACY'];
                     return <tr key={key} className={selection.checked ? 'selected' : ''}>
                       <td className="checkout-select-col">
                         <input
@@ -407,7 +489,10 @@ export function CheckoutModal({ billId, onClose }: {
                         />
                       </td>
                       <td><ToothQuadrantMap teeth={parseToothCodes(item.tooth)} title={item.tooth ? `牙位 ${item.tooth}` : '未选择牙位'} /></td>
-                      <td className="checkout-item-name" title={`${item.name}${item.region ? ` · ${item.region}` : ''}`}>{item.name}{item.region && <em>{item.region}</em>}</td>
+                      <td className="checkout-item-name" title={`${item.name}${item.pricingOptionName ? ` · ${item.pricingOptionName}` : ''}${item.region ? ` · ${item.region}` : ''}`}>
+                        {item.name}{item.region && <em>{item.region}</em>}
+                        <small className={`checkout-item-kind charge-kind-${chargeDisplayGroup(item.kind)}`}><b>{kindLabel}</b>{item.pricingOptionName ? ` · ${item.pricingOptionName}` : ''}<em className="checkout-stock-state">{item.inventoryDeducted ? ' · 已出库' : ''}</em></small>
+                      </td>
                       <td className="checkout-code" title={item.code}>{item.code || '—'}</td>
                       <td className="numeric">{formatMoneyFen(item.unitPriceFen, true)}</td>
                       <td className="numeric">{item.quantity}</td>
@@ -431,6 +516,16 @@ export function CheckoutModal({ billId, onClose }: {
             </div>
 
             <section className="checkout-bill-summary" aria-label="账单汇总">
+              <div className="checkout-kind-summary" aria-label="技耗分类汇总">
+                {kindSummaries.map((group) => (
+                  <div key={group.group} className={`checkout-kind-${group.group.toLowerCase()}`}>
+                    <span><b>{group.label}</b><em>{group.itemCount}项</em></span>
+                    <strong>{formatMoneyFen(group.amountFen, true)}</strong>
+                    <small>已收 {formatMoneyFen(group.receivedFen, true)} · 欠费 {formatMoneyFen(group.outstandingFen, true)}</small>
+                  </div>
+                ))}
+                <p>技术与耗材在同一账单统一收费；分类为折后应收，不另加一次费用。</p>
+              </div>
               <div className="checkout-summary-metrics">
                 <div><span>合计原价</span><b>{formatMoneyFen(bill.originalFen ?? bill.totalFen + (bill.discountFen ?? 0), true)}</b></div>
                 <div><span>整单折扣</span><b>{bill.wholeDiscountPercent === undefined ? '分段划价' : `${bill.wholeDiscountPercent}%`}</b></div>
@@ -457,15 +552,33 @@ export function CheckoutModal({ billId, onClose }: {
               </button>
             </div>
             <div className="checkout-receivable-line"><span>当前待收</span><b>{formatMoneyFen(outstanding, true)}</b></div>
-            <div className="checkout-current-line"><span>本次核销</span><strong>{formatMoneyFen(paymentTotalFen, true)}</strong></div>
-            {(balanceFen > 0 || pointsDiscountFen > 0) && <div className="checkout-member-breakdown"><span>现金 ¥{formatMoneyFen(cashPaymentFen)}</span>{balanceFen > 0 && <span>余额 ¥{formatMoneyFen(balanceFen)}</span>}{pointsDiscountFen > 0 && <span>积分抵 ¥{formatMoneyFen(pointsDiscountFen)}</span>}</div>}
+            {selectedCouponOption && <div className="checkout-coupon-discount-line"><span>优惠券抵扣</span><b>− {formatMoneyFen(couponDiscountFen, true)}</b></div>}
+            <div className="checkout-current-line"><span>{selectedCouponOption ? '券后还需支付' : '本次收款'}</span><strong>{formatMoneyFen(amountAfterCouponFen, true)}</strong></div>
+            {(balanceFen > 0 || pointsDiscountFen > 0 || couponDiscountFen > 0) && <div className="checkout-member-breakdown"><span>现金 ¥{formatMoneyFen(cashPaymentFen)}</span>{balanceFen > 0 && <span>余额 ¥{formatMoneyFen(balanceFen)}</span>}{pointsDiscountFen > 0 && <span>积分抵 ¥{formatMoneyFen(pointsDiscountFen)}</span>}{couponDiscountFen > 0 && <span>券抵 ¥{formatMoneyFen(couponDiscountFen)}</span>}</div>}
             <div className="checkout-selected-line">
               <span>已选 <b>{selectedRows.length}</b> 项 · 未收 <b>{formatMoneyFen(selectedOutstandingFen, true)}</b></span>
-              <button type="button" onClick={syncPaymentToSelected}>按所选金额收齐</button>
-              {paymentTotalFen > 0 && paymentTotalFen < selectedOutstandingFen && (
+              <button type="button" onClick={syncPaymentToSelected}>{selectedCouponOption ? '按券后金额收齐' : '按所选金额收齐'}</button>
+              {paymentTotalFen > 0 && paymentTotalFen < amountAfterCouponFen && (
                 <em>本次后仍有 {formatMoneyFen(selectedUnallocatedFen)} 元留为欠费</em>
               )}
             </div>
+            {!isPaid && (couponOptions.length > 0 || !!initialCouponInstanceId) && <div className="checkout-coupon-selector">
+              <label>优惠券</label>
+              <select value={selectedCouponId} onChange={(event) => {
+                const id = event.target.value;
+                setSelectedCouponId(id);
+                setError('');
+                if (!id) return;
+                const option = couponOptions.find((item) => item.coupon.id === id);
+                if (!option?.evaluation.available) { setError(option?.evaluation.reason ?? '该券当前不可用'); }
+              }}>
+                <option value="">不使用优惠券</option>
+                {couponOptions.map(({ coupon, evaluation }) => <option key={coupon.id} value={coupon.id} disabled={!evaluation.available}>
+                  {coupon.templateName}{evaluation.available ? ` · 可抵 ¥${formatMoneyFen(evaluation.discountFen)}` : ` · ${evaluation.reason}`}
+                </option>)}
+              </select>
+              {selectedCouponOption ? <small>本单限用一张；所选项目须按券后金额一次结清。</small> : selectedCouponId ? <small className="checkout-coupon-unavailable">{selectedCouponUnavailable ? `${selectedCouponUnavailable.evaluation.reason}。` : '该券当前不可用或已被使用。'}可取消选券或更换其他券。</small> : <small>{couponOptions.filter((item) => item.evaluation.available).length} 张可用，其余券会显示门槛或项目限制。</small>}
+            </div>}
             <div className="checkout-payment-method-title"><span>支付方式</span><small>支持组合支付</small></div>
 
             <div className="checkout-payment-list">
@@ -518,7 +631,7 @@ export function CheckoutModal({ billId, onClose }: {
             <div className="checkout-payment-spacer" />
             <div className="checkout-total-boxes">
               <div><span>支付后欠费</span><strong className={remainingAfterFen > 0 ? 'danger' : ''}>{formatMoneyFen(remainingAfterFen, true)}</strong></div>
-              <div><span>核销所选项目</span><strong>{formatMoneyFen(Math.min(paymentTotalFen, selectedOutstandingFen), true)}</strong></div>
+              <div><span>核销所选项目</span><strong>{formatMoneyFen(Math.min(paymentTotalFen + couponDiscountFen, selectedOutstandingFen), true)}</strong></div>
             </div>
             {overPayment && <p className="checkout-pay-warning">收款合计不能超过所选项目的未收金额。</p>}
             {error && <div className="checkout-error" role="alert">{error}</div>}

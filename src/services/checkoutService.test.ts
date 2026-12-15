@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/data/db';
-import type { Encounter, Patient, User } from '@/domain/types';
+import type { Encounter, Patient, TreatmentItem, User } from '@/domain/types';
 import {
   allocateIntegerAmounts, allocatePaymentSequentially, buildReceivableItems,
   createOrAppendReceivable, itemOutstandingFen, normalizeLegacyReceived,
@@ -24,9 +24,19 @@ const encounter: Encounter = {
 
 function lines() {
   return [
-    { key: 'a', code: 'A', name: '项目甲', category: '种植', quantity: 1, unitPriceFen: 10_000, discountPercent: 100 },
-    { key: 'b', code: 'B', name: '项目乙', category: '修复', quantity: 1, unitPriceFen: 20_001, discountPercent: 100 },
+    { key: 'a', treatmentItemId: 'ti-a', code: 'A', name: '项目甲', category: '种植', quantity: 1, unitPriceFen: 10_000, discountPercent: 100 },
+    { key: 'b', treatmentItemId: 'ti-b', code: 'B', name: '项目乙', category: '修复', quantity: 1, unitPriceFen: 20_001, discountPercent: 100 },
   ];
+}
+
+async function seedCatalogForCheckout(): Promise<void> {
+  const items: TreatmentItem[] = lines().map((line) => ({
+    id: line.treatmentItemId!, tenantId: 't', clinicId: 'c', createdAt: '', updatedAt: '', syncVersion: 1,
+    category: line.category, code: line.code!, name: line.name, price: line.unitPriceFen / 100,
+    unit: '次', active: true, sortOrder: 1, kind: 'SERVICE', reviewStatus: 'CLINIC_CUSTOM',
+    allowItemDiscount: true, allowOrderDiscount: true, allowMembershipDiscount: true,
+  }));
+  await db.treatmentItems.bulkPut(items);
 }
 
 beforeAll(async () => {
@@ -34,6 +44,7 @@ beforeAll(async () => {
   await db.users.put(actor);
   await db.patients.put(patient);
   await db.encounters.put(encounter);
+  await seedCatalogForCheckout();
 });
 
 afterEach(async () => {
@@ -41,6 +52,7 @@ afterEach(async () => {
   await db.users.put(actor);
   await db.patients.put(patient);
   await db.encounters.put(encounter);
+  await seedCatalogForCheckout();
 });
 
 afterAll(async () => {

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  CalendarClock, ChevronRight, CreditCard, Search, Users, WalletCards,
+  ChevronRight, Search, TicketPercent, Users,
 } from 'lucide-react';
 import type {
   MemberAccount, MemberLedgerEntry, MemberSettings, Membership, Patient,
 } from '@/domain/types';
 import { db } from '@/data/db';
 import { useSession } from '@/services/session';
-import { Card, EmptyState, Field, Metric, PageHeader, Badge, Button } from '@/components/ui';
+import { Card, EmptyState, Metric, PageHeader, Badge, Button, Modal } from '@/components/ui';
 import {
   MemberRulesButton, MembershipBadge, MembershipPanel,
 } from '@/components/MemberOperations';
@@ -16,6 +16,7 @@ import {
   MEMBERSHIP_LEVELS, MEMBERSHIP_LEVEL_LABELS, currentMembership,
   getMemberSettings, membershipDisplayStatus, upcomingMembership,
 } from '@/services/membershipService';
+import { runAutomaticCouponGrants } from '@/services/couponService';
 import { formatMoneyFen } from '@/services/financeService';
 import { todayLocal } from '@/services/id';
 
@@ -66,6 +67,10 @@ export default function MembersPage() {
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void runAutomaticCouponGrants('PAGE').then((result) => { if (result.issued > 0) load(); }).catch(() => undefined); }, 900);
+    return () => window.clearTimeout(timer);
+  }, [load]);
 
   const rows = useMemo<MemberRow[]>(() => {
     const cardsByPatient = new Map<string, Membership[]>();
@@ -132,7 +137,7 @@ export default function MembersPage() {
     <PageHeader
       title="会员中心"
       description="会员卡、储值余额与积分统一核算；充值不计治疗收入，余额支付不重复记现金。"
-      actions={<>{isAdmin && <MemberRulesButton onSaved={setSettings} />}<button className="btn btn-primary btn-md" onClick={() => navigate('/patients')}>新增患者 / 建档</button></>}
+      actions={<>{isAdmin && <Button icon={<TicketPercent size={16} />} onClick={() => navigate('/management/members?tab=coupons')}>优惠券与发放</Button>}{isAdmin && <MemberRulesButton onSaved={setSettings} />}<button className="btn btn-primary btn-md" onClick={() => navigate('/patients')}>新增患者 / 建档</button></>}
     />
     <div className="metric-grid members-metrics">
       <Metric label="有效会员" value={metrics.active} unit="人" hint={`共 ${rows.length} 位患者档案`} />
@@ -186,9 +191,21 @@ export default function MembersPage() {
       </div> : <EmptyState icon={<Users size={30} />} title="没有符合条件的患者" description="可更换搜索词或筛选条件；新患者建档后可在此开通会员。" />}
     </Card>
 
-    {selected && <Card className="member-selected-workspace">
-      <div className="member-selected-header"><div><strong>{selected.name}</strong><span>{selected.chartNo}</span></div><Button size="sm" onClick={() => setSelectedId(undefined)}>收起办理面板</Button></div>
-      <MembershipPanel key={selected.id} patient={selected} onDataChanged={load} />
-    </Card>}
+    <Modal
+      open={!!selected}
+      onClose={() => setSelectedId(undefined)}
+      width={1120}
+      className="member-workspace-modal"
+      title={selected ? `${selected.name} · 会员账户` : '会员账户'}
+      description={selected ? `${selected.chartNo}${selected.phone ? ` · ${selected.phone}` : ''} · 开卡、充值、优惠券与收款记录统一办理` : undefined}
+      footer={<><Button onClick={() => setSelectedId(undefined)}>关闭</Button>{selected && <Button variant="primary" onClick={() => navigate(`/patients/${selected.id}?tab=membership`)}>在患者档案中查看</Button>}</>}
+    >
+      {selected && <MembershipPanel
+        key={selected.id}
+        patient={selected}
+        onDataChanged={load}
+        onGoToFinance={() => { setSelectedId(undefined); navigate(`/patients/${selected.id}?tab=finance`); }}
+      />}
+    </Modal>
   </div>;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useNavigate } from 'react-router-dom';
 import { ChevronDown, Settings } from 'lucide-react';
 import { db } from '@/data/db';
 import type { Consultation, ConsultationDealIntent, Patient } from '@/domain/types';
@@ -44,6 +45,7 @@ export function ConsultationFormModal({
   onClose: () => void;
   onSaved?: (item: Consultation) => void;
 }) {
+  const navigate = useNavigate();
   const { currentUser } = useSession();
   const { toast } = useToast();
   const users = useLiveQuery(() => db.users.filter((user) => user.active).toArray(), [], []) ?? [];
@@ -162,7 +164,7 @@ export function ConsultationFormModal({
             <option value="">请选择</option>
             {projectOptions.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
-          <button type="button" className="consult-gear" title="维护咨询项目" onClick={() => toast('咨询项目与收费项目共用同一目录，可在「设置 → 收费项目」维护。', 'info')}><Settings size={15} /></button>
+          <button type="button" className="consult-gear" title="在设置 → 收费项目中维护咨询项目" aria-label="在收费项目设置中维护咨询项目" onClick={() => { onClose(); navigate('/management/charge-items'); }}><Settings size={15} /></button>
 
           <label className="consult-label is-inline">就诊主诉：</label>
           <select className="consult-input consult-select" style={{ width: 201 }} value={chiefComplaint} onChange={(event) => setChiefComplaint(event.target.value)}>

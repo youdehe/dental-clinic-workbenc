@@ -6,6 +6,8 @@ import { ensureSeedData } from './data/seed';
 import './styles/global.css';
 import './styles/perio.css';
 import './styles/pages.css';
+import './styles/ai-theme.css';
+import './styles/ai-assistant.css';
 
 const root = ReactDOM.createRoot(document.getElementById('root')!);
 

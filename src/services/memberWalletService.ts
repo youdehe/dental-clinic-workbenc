@@ -8,6 +8,7 @@ import { recordAudit } from './audit';
 import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
 import { saveFinanceTransaction } from './financeService';
 import { actorIsAdmin } from './membershipService';
+import { returnCouponAfterReversal } from './couponService';
 
 export function emptyMemberAccount(patientId: string): MemberAccount {
   return {
@@ -234,7 +235,7 @@ export async function reverseMemberSettlement(input: ReverseSettlementInput): Pr
     if (activeBatchTotal !== bill.receivedFen) {
       throw new BusinessError(
         'SETTLEMENT_BILL_CHANGED',
-        `账单累计已收 ${bill.receivedFen / 100} 元与有效结算批次 ${activeBatchTotal / 100} 元不一致，可能包含历史收款或已发生其他调整；请先核对收费明细，暂不能自动整批冲正。`,
+        `账单累计核销 ${bill.receivedFen / 100} 元与有效结算批次 ${activeBatchTotal / 100} 元（含券核销）不一致，可能包含历史收款或已发生其他调整；请先核对收费明细，暂不能自动整批冲正。`,
       );
     }
 
@@ -250,6 +251,17 @@ export async function reverseMemberSettlement(input: ReverseSettlementInput): Pr
       }
       item.receivedFen = receivedFen - allocation.amountFen;
     }
+    for (const couponAllocation of settlement.couponAllocations ?? []) {
+      const item = items.find((candidate, index) => (
+        candidate.id === couponAllocation.itemKey || (!candidate.id && `legacy-${index + 1}` === couponAllocation.itemKey)
+      ));
+      if (!item) throw new BusinessError('SETTLEMENT_COUPON_ITEM_NOT_FOUND', `原优惠券分摊项目 ${couponAllocation.itemKey} 无法匹配，请先核对账目。`);
+      if ((item.couponDiscountFen ?? 0) < couponAllocation.amountFen) {
+        throw new BusinessError('SETTLEMENT_COUPON_ALREADY_CHANGED', `「${item.name}」的优惠券核销已变化，不能重复冲正。`);
+      }
+      item.couponDiscountFen = (item.couponDiscountFen ?? 0) - couponAllocation.amountFen;
+      item.receivedFen = (item.receivedFen ?? 0) - couponAllocation.amountFen;
+    }
     const receivedFen = bill.receivedFen - settlement.totalFen;
     if (receivedFen < 0) throw new BusinessError('SETTLEMENT_AMOUNT_MISMATCH', '应收单累计已收不足本批次金额，请核对历史数据。');
     const timestamp = nowIso();
@@ -257,6 +269,7 @@ export async function reverseMemberSettlement(input: ReverseSettlementInput): Pr
       ...bill,
       items,
       receivedFen,
+      couponDiscountFen: Math.max(0, (bill.couponDiscountFen ?? 0) - (settlement.couponDiscountFen ?? 0)),
       status: receivedFen <= 0 ? 'OPEN' : receivedFen >= bill.totalFen ? 'PAID' : 'PARTIAL',
       paidAt: receivedFen >= bill.totalFen ? bill.paidAt : undefined,
       updatedAt: timestamp,
@@ -356,6 +369,9 @@ export async function reverseMemberSettlement(input: ReverseSettlementInput): Pr
     };
     await db.memberSettlements.put(reversed);
     await queueUpsert('MemberSettlement', reversed);
+    if (settlement.couponInstanceId) {
+      await returnCouponAfterReversal(settlement.couponInstanceId, settlement.id, reason, input.actorId);
+    }
     await recordAudit({
       actorId: input.actorId,
       action: 'VOID',

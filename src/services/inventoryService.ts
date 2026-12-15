@@ -29,6 +29,8 @@ export interface InventoryItemInput {
   note?: string;
   active?: boolean;
   initialStock?: number;
+  /** 采购参考价，单位分；不传保留原值，null 清空，未知价格不要填 0。 */
+  purchasePriceFen?: number | null;
 }
 
 export interface InventoryMovementInput {
@@ -45,6 +47,13 @@ export interface InventoryMovementInput {
   supplier?: string;
   documentNo?: string;
   patientId?: string;
+  /** 本次采购单价（IN）或指定出库成本（OUT），单位分。 */
+  unitCostFen?: number;
+  receivableId?: string;
+  receivableItemId?: string;
+  treatmentItemId?: string;
+  /** 收费内部出库使用；跳过手工原因必填和操作人重复校验。 */
+  actorId?: string;
 }
 
 function normalizeOptional(value?: string): string | undefined {
@@ -107,6 +116,10 @@ export async function saveInventoryItem(input: InventoryItemInput, actorId: stri
   const warnDays = validateNonNegative(input.expiryWarnDays ?? DEFAULT_EXPIRY_WARN_DAYS, '有效期预警天数');
   if (warnDays > 3650) throw new BusinessError('WARN_DAYS_INVALID', '有效期预警天数不应超过 3650 天。');
   const initialStock = validateNonNegative(input.initialStock ?? 0, '期初库存');
+  if (input.purchasePriceFen !== undefined && input.purchasePriceFen !== null
+    && (!Number.isFinite(input.purchasePriceFen) || input.purchasePriceFen < 0)) {
+    throw new BusinessError('INVALID_COST', '采购参考价不能为负数。');
+  }
 
   return db.transaction('rw', [db.inventoryItems, db.inventoryMovements, db.outbox, db.auditEvents], async () => {
     const duplicate = await db.inventoryItems.where('sku').equals(sku).first();
@@ -142,6 +155,7 @@ export async function saveInventoryItem(input: InventoryItemInput, actorId: stri
       location: normalizeOptional(input.location),
       supplier: normalizeOptional(input.supplier),
       note: normalizeOptional(input.note),
+      purchasePriceFen: input.purchasePriceFen === undefined ? before?.purchasePriceFen : input.purchasePriceFen ?? undefined,
     };
 
     if (before) {
@@ -240,18 +254,101 @@ async function allocateBatches(
   return { allocations, untracked: Math.max(0, remaining) };
 }
 
-export async function createInventoryMovement(input: InventoryMovementInput, actorId: string): Promise<InventoryMovement> {
-  await requireActor(actorId);
+function validateMovementInput(input: InventoryMovementInput): void {
   const reason = input.reason.trim();
   if (!reason) throw new BusinessError('REASON_REQUIRED', '请填写本次业务原因。');
   if (!Number.isFinite(input.quantity) || input.quantity < 0) {
     throw new BusinessError('INVALID_QUANTITY', '数量必须是不小于 0 的数字。');
   }
-  const quantity = Math.round(input.quantity * 1000) / 1000;
-  if (input.type !== 'ADJUST' && quantity <= 0) {
+  if (input.type !== 'ADJUST' && input.quantity <= 0) {
     throw new BusinessError('QUANTITY_REQUIRED', '入库、出库或报损数量必须大于 0。');
   }
+  if (input.unitCostFen !== undefined && (!Number.isFinite(input.unitCostFen) || input.unitCostFen < 0)) {
+    throw new BusinessError('INVALID_COST', '采购单价或成本不能为负数。');
+  }
+}
 
+export interface InventoryCostPool {
+  item: InventoryItem;
+  remaining: number;
+  allocations: Array<{ batch: InventoryBatch; remaining: number }>;
+  untrackedCostFen?: number;
+}
+
+/** 收费项目只能关联同一租户/门诊且仍可用的物资，避免跨工作区 ID 误扣库存。 */
+export function assertChargeInventoryScope(
+  item: InventoryItem | undefined,
+  scope?: { tenantId?: string; clinicId?: string },
+): InventoryItem {
+  if (!item || item.deletedAt || !item.active
+    || !scope?.tenantId || !scope?.clinicId
+    || item.tenantId !== scope.tenantId || item.clinicId !== scope.clinicId) {
+    throw new BusinessError('TREATMENT_INVENTORY_INVALID', '关联的库存物资不存在、已停用、已删除或不属于当前门诊，请重新选择。');
+  }
+  return item;
+}
+
+/** 同一收费单的多行共享一个池，前一行占用的批次不会再次分配给后一行。 */
+export async function createInventoryCostPool(itemId: string): Promise<InventoryCostPool | undefined> {
+  const item = await db.inventoryItems.get(itemId);
+  if (!item) return undefined;
+  if (item.deletedAt || !item.active) return undefined;
+  const { allocations } = await allocateBatches(itemId, item.stock, {
+    includeExpired: false, today: localToday(),
+  });
+  return {
+    item,
+    remaining: item.stock,
+    allocations: allocations.map(({ batch, take }) => ({ batch, remaining: take })),
+    untrackedCostFen: item.purchasePriceFen,
+  };
+}
+
+/** 从共享池按FEFO占用数量；库存不足返回undefined，成本未知时仍占用数量但不返回虚构金额。 */
+export function allocateInventoryCost(
+  pool: InventoryCostPool,
+  quantity: number,
+): { unitCostFen?: number; totalCostFen?: number } | undefined {
+  if (!Number.isFinite(quantity) || quantity <= 0 || quantity > pool.remaining + 1e-6) return undefined;
+  let remaining = quantity;
+  let totalCostFen = 0;
+  let known = true;
+  for (const allocation of pool.allocations) {
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, allocation.remaining);
+    if (take <= 0) continue;
+    if (allocation.batch.purchasePriceFen === undefined) known = false;
+    else totalCostFen += Math.round(allocation.batch.purchasePriceFen * take);
+    allocation.remaining = Math.round((allocation.remaining - take) * 1000) / 1000;
+    remaining = Math.round((remaining - take) * 1000) / 1000;
+  }
+  if (remaining > 1e-6) {
+    if (pool.untrackedCostFen === undefined) known = false;
+    else totalCostFen += Math.round(pool.untrackedCostFen * remaining);
+  }
+  pool.remaining = Math.round((pool.remaining - quantity) * 1000) / 1000;
+  return known
+    ? { unitCostFen: Math.round(totalCostFen / quantity), totalCostFen }
+    : {};
+}
+
+/** 零差率参考单价：按本次出库顺序汇总实际批次成本；任一来源成本未知则返回 undefined。 */
+export async function resolveInventoryPurchasePrice(itemId: string, quantity = 1): Promise<number | undefined> {
+  const pool = await createInventoryCostPool(itemId);
+  if (!pool) return undefined;
+  return allocateInventoryCost(pool, Number.isFinite(quantity) && quantity > 0 ? quantity : 1)?.unitCostFen;
+}
+
+export async function createInventoryMovement(input: InventoryMovementInput, actorId: string): Promise<InventoryMovement> {
+  await requireActor(actorId);
+  return postInventoryMovement(input, actorId);
+}
+
+/** 供收费等已有事务复用；调用方负责操作人校验和同一事务边界。 */
+export async function postInventoryMovement(input: InventoryMovementInput, actorId: string): Promise<InventoryMovement> {
+  validateMovementInput(input);
+  const reason = input.reason.trim();
+  const quantity = Math.round(input.quantity * 1000) / 1000;
   return db.transaction(
     'rw',
     [db.inventoryItems, db.inventoryMovements, db.inventoryBatches, db.outbox, db.auditEvents],
@@ -269,6 +366,16 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
       let batchNo: string | undefined;
       let expiryDate: string | undefined;
       let traceNote: string | undefined;
+      let allocations: Array<{ batch: InventoryBatch; take: number }> = [];
+      let allocatedCostFen = 0;
+      let hasAllocatedCost = true;
+      let hasUntrackedCost = true;
+
+      if (input.receivableItemId) {
+        const existingMovement = await db.inventoryMovements.where('receivableItemId').equals(input.receivableItemId).first();
+        if (existingMovement) return existingMovement;
+      }
+      const inputCost = input.unitCostFen;
 
       if (input.type === 'IN') {
         const inputBatchNo = normalizeOptional(input.batchNo);
@@ -290,6 +397,7 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
               quantity: Math.round((existing.quantity + quantity) * 1000) / 1000,
               receivedQuantity: Math.round((existing.receivedQuantity + quantity) * 1000) / 1000,
               supplier: normalizeOptional(input.supplier) ?? existing.supplier,
+              purchasePriceFen: inputCost ?? existing.purchasePriceFen,
               updatedAt: timestamp,
               syncVersion: existing.syncVersion + 1,
             };
@@ -305,6 +413,7 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
               producedAt: normalizeOptional(input.producedAt),
               expiryDate: inputExpiry,
               supplier: normalizeOptional(input.supplier) ?? item.supplier,
+              purchasePriceFen: inputCost,
               receivedAt: timestamp,
               status: 'ACTIVE',
             };
@@ -315,11 +424,13 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
           expiryDate = inputExpiry;
         }
       } else if (input.type === 'OUT' || input.type === 'SCRAP') {
-        const { allocations, untracked } = await allocateBatches(item.id, quantity, {
+        const allocationResult = await allocateBatches(item.id, quantity, {
           includeExpired: input.type === 'SCRAP',
           preferBatchId: input.batchId,
           today,
         });
+        allocations = allocationResult.allocations;
+        const untracked = allocationResult.untracked;
         if (input.batchId && !allocations.some((entry) => entry.batch.id === input.batchId)) {
           throw new BusinessError('BATCH_NOT_USABLE', '所选批次没有可用余量，或状态不允许该操作。');
         }
@@ -331,6 +442,10 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
           }
         }
         if (allocations.length) {
+          for (const allocation of allocations) {
+            if (allocation.batch.purchasePriceFen === undefined) hasAllocatedCost = false;
+            else allocatedCostFen += Math.round(allocation.batch.purchasePriceFen * allocation.take);
+          }
           batchesToWrite = allocations.map(({ batch, take }) => {
             const nextQuantity = Math.round((batch.quantity - take) * 1000) / 1000;
             const nextStatus = nextQuantity <= 0
@@ -347,6 +462,8 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
         }
         if (untracked > 0) {
           traceNote = `${untracked} ${item.unit} 未关联批次（未登记批号的历史库存）`;
+          if (item.purchasePriceFen === undefined) hasUntrackedCost = false;
+          else allocatedCostFen += Math.round(item.purchasePriceFen * untracked);
         }
       }
 
@@ -361,6 +478,18 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
       const signedQuantity = input.type === 'OUT' || input.type === 'SCRAP'
         ? -quantity
         : input.type === 'IN' ? quantity : afterStock - beforeStock;
+      const resolvedUnitCost = input.type === 'IN'
+        ? inputCost
+        : input.type === 'OUT'
+          ? (allocations.length || item.purchasePriceFen !== undefined
+              ? (hasAllocatedCost && hasUntrackedCost && quantity > 0 ? Math.round(allocatedCostFen / quantity) : undefined)
+              : inputCost)
+          : undefined;
+      const movementCost = input.type === 'OUT'
+        ? (hasAllocatedCost && hasUntrackedCost && (allocations.length || item.purchasePriceFen !== undefined)
+            ? allocatedCostFen
+            : inputCost !== undefined ? Math.round(inputCost * quantity) : undefined)
+        : input.type === 'IN' && inputCost !== undefined ? Math.round(inputCost * quantity) : undefined;
       const movement: InventoryMovement = {
         ...baseFields(),
         itemId: item.id,
@@ -378,10 +507,16 @@ export async function createInventoryMovement(input: InventoryMovementInput, act
         patientId: input.patientId,
         documentNo: normalizeOptional(input.documentNo),
         supplier: normalizeOptional(input.supplier),
+        unitCostFen: resolvedUnitCost,
+        costFen: movementCost,
+        receivableId: input.receivableId,
+        receivableItemId: input.receivableItemId,
+        treatmentItemId: input.treatmentItemId,
       };
       const updated: InventoryItem = {
         ...item,
         stock: Math.round(afterStock * 1000) / 1000,
+        purchasePriceFen: input.type === 'IN' && inputCost !== undefined ? inputCost : item.purchasePriceFen,
         updatedAt: timestamp,
         syncVersion: item.syncVersion + 1,
       };
@@ -740,6 +875,7 @@ export interface ScanInboundInput {
   manufacturer?: string;
   approvalNo?: string;
   location?: string;
+  purchasePriceFen?: number;
   lowStockThreshold?: number;
   expiryWarnDays?: number;
   trackBatch?: boolean;
@@ -767,6 +903,10 @@ export async function scanInbound(input: ScanInboundInput): Promise<ScanInboundR
   await requireActor(input.actorId);
   const quantity = input.quantity;
   if (!Number.isFinite(quantity) || quantity <= 0) throw new BusinessError('QUANTITY_REQUIRED', '入库数量必须大于 0。');
+  if (input.purchasePriceFen !== undefined
+    && (!Number.isFinite(input.purchasePriceFen) || input.purchasePriceFen < 0)) {
+    throw new BusinessError('INVALID_COST', '采购单价不能为负数。');
+  }
   const code = input.code.trim();
 
   return db.transaction(
@@ -825,6 +965,7 @@ export async function scanInbound(input: ScanInboundInput): Promise<ScanInboundR
           location: normalizeOptional(input.location),
           supplier: normalizeOptional(input.supplier) ?? material?.supplier,
           note: material?.note,
+          purchasePriceFen: input.purchasePriceFen,
           active: true,
         };
         await db.inventoryItems.put(item);
@@ -884,6 +1025,7 @@ export async function scanInbound(input: ScanInboundInput): Promise<ScanInboundR
         profilePatch.expiryWarnDays = Math.round(input.expiryWarnDays);
       }
       if (input.trackBatch !== undefined) profilePatch.trackBatch = input.trackBatch;
+      if (input.purchasePriceFen !== undefined) profilePatch.purchasePriceFen = input.purchasePriceFen;
       if (Object.keys(profilePatch).length) {
         const before = { ...item };
         item = { ...item, ...profilePatch, updatedAt: nowIso(), syncVersion: item.syncVersion + 1 };
@@ -925,6 +1067,7 @@ export async function scanInbound(input: ScanInboundInput): Promise<ScanInboundR
         producedAt: input.producedAt,
         expiryDate,
         supplier: input.supplier,
+        unitCostFen: input.purchasePriceFen,
         documentNo: input.documentNo,
       }, input.actorId);
       const savedItem = await db.inventoryItems.get(item.id);

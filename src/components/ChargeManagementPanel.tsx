@@ -41,6 +41,7 @@ interface BillRow {
   totalFen?: number;
   discountFen?: number;
   receivedFen?: number;
+  couponDiscountFen?: number;
   outstandingFen?: number;
 }
 
@@ -106,8 +107,9 @@ export function ChargeManagementPanel({
       receivable: sum.receivable + bill.totalFen,
       discount: sum.discount + (bill.discountFen ?? 0),
       received: sum.received + bill.receivedFen,
+      coupon: sum.coupon + (bill.couponDiscountFen ?? 0),
       outstanding: sum.outstanding + Math.max(0, bill.totalFen - bill.receivedFen),
-    }), { receivable: 0, discount: 0, received: 0, outstanding: 0 });
+    }), { receivable: 0, discount: 0, received: 0, coupon: 0, outstanding: 0 });
   }, [receivables]);
   const hasReceivables = receivables.some((bill) => !bill.deletedAt && bill.status !== 'VOID');
 
@@ -159,6 +161,7 @@ export function ChargeManagementPanel({
           totalFen: receivable?.totalFen,
           discountFen: receivable?.discountFen,
           receivedFen: receivable?.receivedFen,
+          couponDiscountFen: receivable?.couponDiscountFen,
           outstandingFen: outstanding,
         };
       });
@@ -180,7 +183,7 @@ export function ChargeManagementPanel({
     setApplied({ status: 'ALL', from: '', to: '' });
   };
   const openHelp = () => toast(
-    '应收、减免和欠费来自划价生成的应收单；应收单累计已收包含现金、储值余额和积分核销，现金流只统计实际现金。未生成应收单的历史就诊不会倒推应收或欠费。',
+    '应收、减免和欠费来自划价生成的应收单；累计核销包含现金、余额、积分和优惠券，财务实收不含券减免。欠费按应收减累计核销计算；未生成应收单的历史就诊不倒推应收或欠费。',
     'info',
   );
 
@@ -196,14 +199,14 @@ export function ChargeManagementPanel({
       <div className="metric-grid six charge-metric-grid">
         <Metric label="应收金额" value={hasReceivables ? formatMoneyFen(billingTotals.receivable, true) : <span className="charge-unknown">未核算</span>} unit={hasReceivables ? '元' : undefined} hint={hasReceivables ? '划价应收单合计' : '暂无划价应收单'} />
         <Metric label="减免金额" value={hasReceivables ? formatMoneyFen(billingTotals.discount, true) : <span className="charge-unknown">未核算</span>} unit={hasReceivables ? '元' : undefined} hint={hasReceivables ? '项目及整单优惠合计' : '暂无划价减免记录'} />
-        <Metric label="治疗实收 / 核销" value={hasReceivables ? formatMoneyFen(billingTotals.received, true) : formatMoneyFen(totals.income, true)} unit="元" hint="不含储值充值与卡费；含余额、积分核销" />
+        <Metric label="治疗实收（不含券）" value={hasReceivables ? formatMoneyFen(Math.max(0, billingTotals.received - billingTotals.coupon), true) : formatMoneyFen(totals.income, true)} unit="元" hint={`累计核销 ¥${formatMoneyFen(billingTotals.received, true)} · 券抵 ¥${formatMoneyFen(billingTotals.coupon, true)}；含余额/积分，不含充值卡费`} />
         <Metric label="退费金额" value={formatMoneyFen(totals.refund, true)} unit="元" hint="患者退款流水合计" />
         <Metric label="欠费金额" value={hasReceivables ? formatMoneyFen(billingTotals.outstanding, true) : '未核算'} tone="red" unit={hasReceivables ? '元' : undefined} hint={hasReceivables ? '应收单尚未收取的余额' : '暂无划价应收单'} />
         <Metric label="储值卡余额" value={formatMoneyFen(memberAccount?.balanceFen ?? 0, true)} unit="元" hint={`可用积分 ${memberAccount?.points ?? 0}；充值与消费见会员管理`} />
       </div>
 
       <Notice tone="gray">
-        应收、减免和欠费按<strong>划价生成的应收单</strong>统计；累计已收包含现金、储值余额和积分抵扣，实际现金流仅统计现金/移动支付与退款。尚未生成应收单的历史就诊，其应收、减免和欠费仍标注「— / 未核算」，不依据实收倒推。
+        应收、减免和欠费按<strong>划价生成的应收单</strong>统计；累计核销包含现金、储值余额、积分和优惠券，财务实收不含券减免，实际现金流仅统计现金/移动支付与退款。尚未生成应收单的历史就诊，其应收、减免和欠费仍标注「— / 未核算」，不依据实收倒推。
       </Notice>
 
       <div className="charge-toolbar">
@@ -268,7 +271,7 @@ export function ChargeManagementPanel({
                 <td>{row.doctorName}</td>
                 <td className={`numeric${row.totalFen === undefined ? ' charge-na' : ''}`}>{row.totalFen === undefined ? '—' : formatMoneyFen(row.totalFen, true)}</td>
                 <td className={`numeric${row.discountFen === undefined ? ' charge-na' : ''}`}>{row.discountFen === undefined ? '—' : formatMoneyFen(row.discountFen, true)}</td>
-                <td className="numeric charge-received-amount">{formatMoneyFen(row.receivedFen ?? row.incomeFen, true)}</td>
+                <td className="numeric charge-received-amount">{formatMoneyFen(row.receivedFen ?? row.incomeFen, true)}{!!row.couponDiscountFen && <div className="table-subtext">券抵 {formatMoneyFen(row.couponDiscountFen, true)}</div>}</td>
                 <td className={`numeric${row.outstandingFen === undefined ? ' charge-na' : row.outstandingFen > 0 ? ' charge-outstanding-amount' : ''}`}>{row.outstandingFen === undefined ? '—' : formatMoneyFen(row.outstandingFen, true)}</td>
                 <td>
                   <div className="charge-actions">
@@ -317,7 +320,7 @@ export function ChargeManagementPanel({
               <div><span>状态</span><Badge tone={BILL_STATUS_TONES[detail.status]}>{BILL_STATUS_LABELS[detail.status]}</Badge></div>
               <div><span>应收金额</span>{detail.totalFen === undefined ? <em className="charge-na-text">未核算</em> : <strong>{formatMoneyFen(detail.totalFen, true)} 元</strong>}</div>
               <div><span>减免金额</span>{detail.discountFen === undefined ? <em className="charge-na-text">未核算</em> : <strong>{formatMoneyFen(detail.discountFen, true)} 元</strong>}</div>
-              <div><span>累计已收 / 核销</span><strong className="charge-detail-income">{formatMoneyFen(detail.receivedFen ?? detail.incomeFen, true)} 元</strong></div>
+              <div><span>累计核销 / 其中券抵</span><strong className="charge-detail-income">{formatMoneyFen(detail.receivedFen ?? detail.incomeFen, true)} / {formatMoneyFen(detail.couponDiscountFen ?? 0, true)} 元</strong></div>
               <div><span>欠费金额</span>{detail.outstandingFen === undefined ? <em className="charge-na-text">未核算</em> : <strong className={detail.outstandingFen > 0 ? 'text-red' : ''}>{formatMoneyFen(detail.outstandingFen, true)} 元</strong>}</div>
             </div>
             <div className="card-header" style={{ marginTop: 16 }}>

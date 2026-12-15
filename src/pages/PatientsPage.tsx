@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import femaleAvatar from '@/assets/patient-female.png';
 import maleAvatar from '@/assets/patient-male.png';
+import { getAiPreferences } from '@/services/aiAssistantService';
 import { db } from '@/data/db';
 import { ageFromBirthDate, dateKeyLocal, formatDate, todayLocal } from '@/services/id';
 import { GENDER_LABELS } from '@/domain/labels';
@@ -159,6 +160,23 @@ export function PatientsPage() {
       setParams(params, { replace: true });
     }
   }, [params, setParams]);
+
+  // 个人默认筛选只用于“无任何筛选条件”的直接进入；外部下钻和明确搜索始终优先。
+  useEffect(() => {
+    if (!currentUser || params.toString()) return;
+    let active = true;
+    void getAiPreferences(currentUser.id).then((preferences) => {
+      if (!active) return;
+      const filters = preferences.defaultFilters.patient;
+      const defaults = new URLSearchParams();
+      if (filters.q) defaults.set('q', filters.q);
+      if (filters.gender && filters.gender !== 'ALL') defaults.set('gender', filters.gender);
+      if (filters.createdRange && filters.createdRange !== 'ALL') defaults.set('createdRange', filters.createdRange);
+      if (filters.arrears) defaults.set('arrears', '1');
+      if ([...defaults.keys()].length) setParams(defaults, { replace: true });
+    });
+    return () => { active = false; };
+  }, [currentUser?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setKeyword(globalQuery);
@@ -386,7 +404,15 @@ export function PatientsPage() {
   };
   const openPricing = (patient: Patient, mode: 'TREAT' | 'CHARGE') => {
     const encounter = latestEncounterByPatient.get(patient.id);
-    if (!encounter) { toast('该患者还没有就诊记录，请先挂号或新建预约后再处置 / 收费。', 'info'); return; }
+    if (!encounter) {
+      if (mode === 'CHARGE') {
+        // 没有就诊记录时仍进入患者收费页，可查看历史账单；新增收费会明确提示先挂号。
+        navigate(`/patients/${patient.id}?tab=finance`);
+        return;
+      }
+      toast('该患者还没有就诊记录，请先挂号或新建预约后再处置。', 'info');
+      return;
+    }
     setPricingPatient({ patient, encounter, mode });
   };
   const allVisibleSelected = visible.length > 0 && visible.every((patient) => selectedIds.includes(patient.id));

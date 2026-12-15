@@ -45,7 +45,9 @@ const PLATFORM_ALIASES: Record<OnlinePlatform, RegExp> = {
 export function matchOnlinePlatform(source?: string | null): OnlinePlatform | undefined {
   const value = source?.trim();
   if (!value) return undefined;
-  return ONLINE_PLATFORMS.find((item) => PLATFORM_ALIASES[item.id].test(value))?.id;
+  const matches = ONLINE_PLATFORMS.filter((item) => PLATFORM_ALIASES[item.id].test(value));
+  // “美团/大众点评”属于同一平台；同时出现抖音和高德等多渠道文本时不猜测唯一归属。
+  return matches.length === 1 ? matches[0].id : undefined;
 }
 
 const inRange = (value: string | undefined, from: string, to: string) => {
