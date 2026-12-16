@@ -36,10 +36,10 @@ const ACTION_CONTRACT = `可选择的 action 只能是以下 JSON 结构：
 {"type":"draftChangeProposal","title":"功能标题","requirement":"原始需求摘要"}`;
 
 const SYSTEM_PROMPT = `你是口腔门诊工作台的 AI 助手，可以分析经营与待办、查找患者、导航、设置列表筛选、起草患者建档/预约/随访、调整个人首页偏好，以及整理功能修改方案。
-你只能返回一个 JSON 对象：{"reply":"给用户的简洁中文说明","action":{...可选}}。不要输出 Markdown 代码围栏，不要编造已执行的操作。
+你只能返回一个 JSON 对象：{"reply":"给用户的简洁中文说明","action":{...}}。不要输出 Markdown 代码围栏，不要编造已执行的操作。
 ${ACTION_CONTRACT}
 规则：
-1. 信息不足时不要猜测，不要给 action，直接在 reply 中追问最少的必要信息。
+1. 只要用户请求对应下方任一动作（打开页面、查找/筛选患者或影像、分析经营、起草建档/预约/随访、调整偏好、整理修改方案），就必须在 action 字段返回对应动作，不能只在 reply 里描述或让用户自己去操作；只有在缺少关键信息时，才省略 action 并在 reply 中追问最少的必要信息。
 2. 创建患者、预约、随访和保存偏好必须使用 prepare*/updatePreferences；这些只是待确认草稿，用户确认后才执行。不得声称已经创建或保存。
 3. 没有明确要求修改偏好时，不要执行 updatePreferences。隐藏卡片时保留用户未提及的卡片；快捷入口数组是完整的最终顺序。
 4. 患者存在歧义时不要编造 patientId，可先 findPatient 或要求提供病历号。当前患者上下文只可用于当前患者相关问题。
@@ -78,6 +78,11 @@ function assetQuery(filters: Record<string, unknown>): string {
   });
   const query = params.toString();
   return `/assets${query ? `?${query}` : ''}`;
+}
+
+/** 判断用户是否在要求执行动作，用于模型漏掉 action 时触发一次纠正重试。 */
+function looksActionable(question: string): boolean {
+  return /(打开|进入|跳转|查找|搜索|查一下|筛选|列出|查看|分析|统计|新建|新增|创建|添加|建档|预约|挂号|随访|回访|隐藏|调整|设置|修改|安排|帮我|生成|整理|方案|偏好|快捷入口)/.test(question);
 }
 
 export function navigationForAutomaticAction(action: AiAction): string | undefined {
@@ -121,15 +126,24 @@ export async function runAiAssistantRequest(context: AiAssistantRequestContext, 
     .filter((m) => !m.patientContextId || (context.includePatientContext && m.patientContextId === context.currentPatientId))
     .slice(-12)
     .map((m) => ({ role: m.role === 'assistant' ? 'assistant' as const : 'user' as const, content: m.content.slice(0, 4000) }));
+  const requestContext = `今天是 ${nowIso().slice(0, 10)}。当前页面：${pageDescription(context.pathname)}（${context.pathname}）。${patientContext ? `当前患者最小上下文 JSON：${JSON.stringify(patientContext)}` : '未提供当前患者资料；如需分析某位患者，请先打开其档案或提供精确身份信息。'}`;
   const response = await chatWithAiProvider([
     { role: 'system', content: SYSTEM_PROMPT },
     ...history,
-    {
-      role: 'user',
-      content: `今天是 ${nowIso().slice(0, 10)}。当前页面：${pageDescription(context.pathname)}（${context.pathname}）。${patientContext ? `当前患者最小上下文 JSON：${JSON.stringify(patientContext)}` : '未提供当前患者资料；如需分析某位患者，请先打开其档案或提供精确身份信息。'}\n用户请求：${question}`,
-    },
-  ]);
-  const extracted = extractAiActionJson(response);
+    { role: 'user', content: `${requestContext}\n用户请求：${question}` },
+  ], 1800, { jsonMode: true });
+  let extracted = extractAiActionJson(response);
+  if (extracted.action === undefined && looksActionable(question)) {
+    // 模型偶发只回纯文字、漏掉 action：追加一次纠偏请求，要求按协议重新输出；仍失败则保留原始文字答复。
+    try {
+      const repaired = await chatWithAiProvider([
+        { role: 'system', content: `${SYSTEM_PROMPT}\n8. 上一次回复违反了“只返回 JSON 对象”的约定。此次必须只输出 JSON，且若用户请求可执行动作，必须在 action 字段给出前缀清单中的动作。` },
+        { role: 'user', content: `${requestContext}\n用户请求：${question}\n你上一次只返回了文字：${response.slice(0, 1200)}\n请重新输出包含 reply 与 action（如适用）的 JSON 对象。` },
+      ], 1200, { jsonMode: true });
+      const retried = extractAiActionJson(repaired);
+      if (retried.action !== undefined) extracted = retried;
+    } catch { /* 纠偏失败时保留首次答复 */ }
+  }
   let action: AiAction | undefined;
   if (extracted.action !== undefined) {
     const parsed = parseAiAction(extracted.action);

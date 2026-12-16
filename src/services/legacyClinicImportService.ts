@@ -6,6 +6,9 @@ import type {
 } from '@/domain/types';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
+import { requirePermission } from './repository';
+import { LEGACY_PRICE_SUPPRESSED_META_KEY } from './technicalPriceRegionService';
+import { advancePriceSyncEpochInTransaction } from './officialPriceSyncService';
 import type {
   ImportEntity, ImportPreview, ImportRowResult, ImportResult,
 } from './importService';
@@ -768,6 +771,7 @@ function parseLab(raw: Record<string, string>, context: ImportContext): ParsedRo
 }
 
 export async function commitLegacyImport(preview: ImportPreview, actorId: string): Promise<ImportResult> {
+  await requirePermission(actorId, 'action.dataManage', '当前员工没有批量导入历史数据权限。');
   const result: ImportResult = { created: 0, updated: 0, skipped: 0, failed: [] };
   const writes = new Map<string, Map<string, Record<string, unknown>>>();
   const users = new Map<string, { id: string; name: string }>();
@@ -806,18 +810,25 @@ export async function commitLegacyImport(preview: ImportPreview, actorId: string
   return result;
 }
 
-/** 替换全部临床/经营业务记录；员工、诊所、收费目录、模板与标签字典保留。 */
-export async function clearBusinessDataForLegacyImport(): Promise<void> {
+/** 替换临床/经营业务记录；员工、诊所、收费项目主表、模板与标签字典保留。
+ *  地区价格档案、导入批次、通知和同步状态随替换清空；调用方必须先导出完整备份。
+ */
+export async function clearBusinessDataForLegacyImport(actorId: string): Promise<void> {
+  await requirePermission(actorId, 'action.dataManage', '当前员工没有清空业务数据并重新导入的权限。');
   const tables = [
-    'patients', 'encounters', 'oralExams', 'exams', 'examVersions', 'teeth', 'sites',
+    'patients', 'familyRelations', 'encounters', 'oralExams', 'exams', 'examVersions', 'teeth', 'sites',
     'assets', 'reports', 'reportVersions', 'followUps', 'inventoryItems', 'inventoryMovements',
     'inventoryBatches', 'labOrders', 'labProgressEvents', 'financeTransactions', 'receivables',
-    'memberships', 'memberAccounts', 'memberLedger', 'memberSettlements', 'couponInstances', 'couponGrantRuns', 'taxPeriodInputs', 'consultations', 'disinfectionCycles', 'disinfectionMonitoring', 'disinfectionReports', 'disinfectionPacks', 'disinfectionUsages', 'disinfectionImports', 'fileBlobs', 'outbox',
+    'memberships', 'memberAccounts', 'memberLedger', 'memberSettlements', 'couponInstances', 'couponGrantRuns', 'taxPeriodInputs', 'consultations', 'disinfectionCycles', 'disinfectionMonitoring', 'disinfectionReports', 'disinfectionPacks', 'disinfectionUsages', 'disinfectionImports', 'integrationIngestRuns', 'fileBlobs', 'outbox',
+    'technicalRegionalPrices', 'technicalPriceBatches', 'officialPriceNotices', 'technicalPriceSyncStates',
   ];
   await db.transaction('rw', db.tables, async () => {
     for (const table of tables) {
       await (db[table as keyof typeof db] as unknown as { clear: () => Promise<void> }).clear();
     }
+    // 使清理前发出的官方检查响应失效，并禁止 seed 将旧镜像复制回已清空的原表地区。
+    await advancePriceSyncEpochInTransaction();
+    await db.meta.put({ key: LEGACY_PRICE_SUPPRESSED_META_KEY, value: nowIso() });
     await db.meta.delete('demo.dataset.v1');
   });
 }

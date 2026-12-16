@@ -13,7 +13,7 @@ const COLORS = ['#12b3b3', '#3f8cff', '#f0a020', '#8b5cf6', '#5bbf6a', '#d96a9a'
 const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 
 /** 技加工页的成本分析：按月看给各加工厂多少钱、做了哪些产品。 */
-export function LabCostAnalytics({ standalone = false }: { standalone?: boolean }) {
+export function LabCostAnalytics({ standalone = false, onReviewProjects }: { standalone?: boolean; onReviewProjects?: () => void }) {
   const navigate = useNavigate();
   const orders = useLiveQuery(() => db.labOrders.toArray(), [], []) ?? [];
   const factories = useLiveQuery(() => db.labFactories.toArray(), [], []) ?? [];
@@ -41,7 +41,7 @@ export function LabCostAnalytics({ standalone = false }: { standalone?: boolean 
     <div className="card-header">
       <div>
         {!standalone && <div className="card-title">加工成本分析</div>}
-        <span className="card-extra">按加工单发出月份统计；单价取“加工厂档案 → 价目”，未定价订单单独提示</span>
+        <span className="card-extra">按发出月份汇总已定价项目；缺报价的项目单独提示，不计入成本</span>
       </div>
       <div className="lab-cost-controls">
         <select className="select" value={month} onChange={(event) => setMonth(event.target.value)} aria-label="选择统计月份">
@@ -52,11 +52,11 @@ export function LabCostAnalytics({ standalone = false }: { standalone?: boolean 
     </div>
     <div className="card-body">
       <div className="lab-cost-metrics">
-        <div className="lab-cost-metric"><span>当月加工成本</span><strong>{formatMoneyFen(summary.totalFen)}<small>元</small></strong></div>
-        <div className="lab-cost-metric"><span>加工单</span><strong>{summary.orderCount}<small>单</small></strong></div>
-        <div className="lab-cost-metric"><span>已定价项目</span><strong>{summary.pricedItemCount}<small>项 / {summary.pricedCount} 单</small></strong></div>
-        <div className="lab-cost-metric"><span>未定价项目</span><strong className={summary.unmatchedItemCount ? 'warn' : ''}>{summary.unmatchedItemCount}<small>项 / {summary.unmatchedCount} 单</small></strong></div>
-        <div className="lab-cost-metric"><span>涉及加工厂</span><strong>{summary.byFactory.length}<small>家</small></strong></div>
+        <div className="lab-cost-metric is-total"><span>已定价成本</span><strong>{formatMoneyFen(summary.totalFen)}<small>元</small></strong><em>缺报价项目未计入</em></div>
+        <div className="lab-cost-metric"><span>发出加工单</span><strong>{summary.orderCount}<small>单</small></strong><em>按实际发出月份归集</em></div>
+        <div className="lab-cost-metric"><span>已定价项目</span><strong>{summary.pricedItemCount}<small>项 / {summary.pricedCount} 单</small></strong><em>同一加工单可含多个项目</em></div>
+        <div className="lab-cost-metric"><span>待补价项目</span><strong className={summary.unmatchedItemCount ? 'warn' : ''}>{summary.unmatchedItemCount}<small>项 / {summary.unmatchedCount} 单</small></strong><em>{summary.orderCount === 0 ? '本月暂无发出加工单' : summary.unmatchedItemCount ? '补齐报价后自动计入' : '本月项目均已匹配报价'}</em></div>
+        <div className="lab-cost-metric"><span>涉及加工厂</span><strong>{summary.byFactory.length}<small>家</small></strong><em>按本月已定价费用统计</em></div>
       </div>
 
       <div className="lab-cost-charts">
@@ -91,8 +91,11 @@ export function LabCostAnalytics({ standalone = false }: { standalone?: boolean 
 
       {summary.unmatchedCount > 0 && <div className="lab-cost-alert">
         <AlertTriangle size={15} />
-        <span>{month} 有 {summary.unmatchedItemCount} 个项目未匹配到价目（{summary.lines.filter((line) => !line.priced).slice(0, 3).map((line) => `${line.item.itemName}@${line.factoryName}`).join('、')}{summary.unmatchedItemCount > 3 ? ' 等' : ''}），这些项目成本未计入；同单已定价项目仍正常统计。</span>
-        <button type="button" className="notice-link" onClick={() => navigate('/lab/factories')}>去补价目</button>
+        <span><strong>{month} 有 {summary.unmatchedItemCount} 项待补价</strong>（{summary.lines.filter((line) => !line.priced).slice(0, 3).map((line) => `${line.item.itemName}@${line.factoryName}`).join('、')}{summary.unmatchedItemCount > 3 ? ' 等' : ''}）。这些项目暂未计入成本，同单已定价项目仍正常统计。</span>
+        <span className="lab-cost-alert-actions">
+          {onReviewProjects && <button type="button" className="notice-link" onClick={onReviewProjects}>检查项目名称</button>}
+          <button type="button" className="notice-link" onClick={() => navigate('/lab/factories')}>去补工厂价目</button>
+        </span>
       </div>}
     </div>
   </Card>;

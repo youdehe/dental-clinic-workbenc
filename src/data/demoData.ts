@@ -1420,7 +1420,7 @@ export async function loadDemoDataset(): Promise<DemoLoadResult> {
 
 export async function clearDemoDataset(): Promise<void> {
   await db.transaction('rw', [
-    db.patients, db.encounters, db.exams, db.examVersions, db.teeth, db.sites,
+    db.patients, db.familyRelations, db.encounters, db.exams, db.examVersions, db.teeth, db.sites,
     db.reports, db.reportVersions, db.followUps,
     db.inventoryItems, db.inventoryBatches, db.inventoryMovements,
     db.labFactories, db.labOrders, db.labProgressEvents,
@@ -1428,6 +1428,11 @@ export async function clearDemoDataset(): Promise<void> {
     db.auditEvents, db.meta,
   ], async () => {
     const isDemo = (record: { id: string }) => record.id.startsWith('demo-');
+    const demoPatientIds = await db.patients.filter(isDemo).primaryKeys();
+    if (demoPatientIds.length) {
+      await db.familyRelations.filter((relation) =>
+        demoPatientIds.includes(relation.patientId) || demoPatientIds.includes(relation.relativePatientId)).delete();
+    }
     await db.patients.filter(isDemo).delete();
     await db.encounters.filter(isDemo).delete();
     await db.exams.filter(isDemo).delete();

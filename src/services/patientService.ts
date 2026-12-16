@@ -2,7 +2,7 @@ import { db } from '@/data/db';
 import type { Encounter, ID, Patient } from '@/domain/types';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, ConcurrencyError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, ConcurrencyError, queueUpsert, requireActor, requirePermission } from './repository';
 import { CLINIC_ID } from '@/data/db';
 import { getRecordFieldSettings, RECORD_FIELD_KEYS, RECORD_FIELD_LABELS } from './recordSettingsService';
 
@@ -260,8 +260,7 @@ export async function addPatientsToTagGroup(patientIds: string[], rawTag: string
 
 /** 从日常患者列表移除；保留病历、财务、审计和历史关联，不做物理删除。 */
 export async function archivePatient(patientId: string, actorId: string): Promise<void> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可删除患者列表中的档案。');
+  await requirePermission(actorId, 'action.patientDelete', '当前员工没有删除患者列表档案的权限。');
   const timestamp = nowIso();
   await db.transaction('rw', db.patients, db.outbox, db.auditEvents, async () => {
     const before = await db.patients.get(patientId);

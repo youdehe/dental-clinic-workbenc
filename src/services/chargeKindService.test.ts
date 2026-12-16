@@ -314,6 +314,56 @@ describe('charge kind persistence and audit', () => {
     expect((await db.treatmentItems.get('ti-missing-scope'))?.inventoryItemId).toBeUndefined();
   });
 
+  it.each([
+    ['array', ['SERVICE']],
+    ['boxed string', new String('SERVICE')],
+    ['object', { toString: () => 'SERVICE' }],
+    ['null prototype object', Object.create(null)],
+  ])('rejects non-string kind: %s without writes', async (_label, kind) => {
+    await db.chargeCategories.put({ id: 'cc-adult', tenantId: 't', clinicId: 'c', createdAt: '', updatedAt: '', syncVersion: 1, name: '成人治疗', sortOrder: 1 });
+    const base = item(`ti-kind-${_label}`, '非法性质');
+    const { id: _omit, ...newItem } = base;
+    await expect(saveTreatmentItem({ ...newItem, kind: kind as never }, admin.id))
+      .rejects.toMatchObject({ code: 'CHARGE_KIND_INVALID' });
+    expect(await db.treatmentItems.count()).toBe(0);
+    expect(await db.outbox.count()).toBe(0);
+    expect(await db.auditEvents.count()).toBe(0);
+  });
+
+  it.each([
+    ['bigint', 1n],
+    ['circular', (() => { const value: Record<string, unknown> = {}; value.self = value; return value; })()],
+  ])('rejects non-serializable request reason before idempotency hash: %s', async (_label, reason) => {
+    await db.treatmentItems.put(item('ti-nonserializable-reason', '异常请求原因', { kind: 'CONSUMABLE', consumablePricingMode: 'MANUAL' }));
+    const line: PricingLineInput = {
+      key: 'nonserializable-reason', treatmentItemId: 'ti-nonserializable-reason', name: '异常请求原因',
+      category: '成人治疗', quantity: 1, unitPriceFen: 1000, discountPercent: 100,
+      manualPriceReason: reason as never,
+    };
+    await expect(createOrAppendReceivable({
+      idempotencyKey: `bad-reason-${_label}`, patientId: patient.id, dentistId: admin.id,
+      wholeDiscountPercent: 100, lines: [line],
+    }, admin.id)).rejects.toMatchObject({ code: 'MANUAL_PRICE_REASON_REQUIRED' });
+    expect(await db.receivables.count()).toBe(0);
+    expect(await db.receivableSubmissions.count()).toBe(0);
+  });
+
+  it('handles non-string catalog reason values without TypeError', async () => {
+    await db.treatmentItems.put(item('ti-catalog-reason-object', '异常目录原因', {
+      kind: 'CONSUMABLE', consumablePricingMode: 'MANUAL', manualPriceReason: { bad: true } as never,
+    }));
+    const line: PricingLineInput = {
+      key: 'bad-catalog-reason', treatmentItemId: 'ti-catalog-reason-object', name: '异常目录原因',
+      category: '成人治疗', quantity: 1, unitPriceFen: 1000, discountPercent: 100,
+    };
+    await expect(createOrAppendReceivable({ patientId: patient.id, dentistId: admin.id, wholeDiscountPercent: 100, lines: [line] }, admin.id))
+      .rejects.toMatchObject({ code: 'MANUAL_PRICE_REASON_REQUIRED' });
+    const before = await db.treatmentItems.get('ti-catalog-reason-object');
+    await expect(saveTreatmentItem({ ...before!, manualPriceReason: 42 as never }, admin.id))
+      .rejects.toMatchObject({ code: 'MANUAL_PRICE_REASON_REQUIRED' });
+    expect(await db.receivables.count()).toBe(0);
+  });
+
   it('rejects invalid kind values and null manual reason with business errors', async () => {
     await db.chargeCategories.put({ id: 'cc-adult', tenantId: 't', clinicId: 'c', createdAt: '', updatedAt: '', syncVersion: 1, name: '成人治疗', sortOrder: 1 });
     const base = item('ti-invalid-kind', '非法性质');

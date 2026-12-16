@@ -5,7 +5,7 @@ import type {
 } from '@/domain/types';
 import { createId, nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 import { saveFinanceTransaction } from './financeService';
 import { actorIsAdmin } from './membershipService';
 import { returnCouponAfterReversal } from './couponService';
@@ -215,7 +215,7 @@ function itemOutstanding(item: Receivable['items'][number]): number {
 
 /** 整批冲正：恢复应收欠费，退回余额/积分，扣回赠送积分；现金部分登记患者退款。 */
 export async function reverseMemberSettlement(input: ReverseSettlementInput): Promise<Receivable> {
-  await actorIsAdmin(input.actorId);
+  await requirePermission(input.actorId, 'action.chargeReverse', '当前员工没有整批收费冲正与患者退款冲正权限。');
   const reason = input.reason.trim();
   if (!reason) throw new BusinessError('REVERSAL_REASON_REQUIRED', '请填写退费冲正原因。');
 

@@ -46,9 +46,9 @@ export function RecordSettingsPage() {
 }
 
 function useAdmin() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
   const { toast } = useToast();
-  return { currentUser, isAdmin, toast };
+  return { currentUser, isAdmin: can('action.recordSettingsManage'), toast };
 }
 
 function TemplatesTab() {

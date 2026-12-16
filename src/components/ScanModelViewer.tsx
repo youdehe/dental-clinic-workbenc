@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
@@ -38,7 +38,24 @@ interface LoadedModel {
   jaw: JawKind;
   object: THREE.Object3D;
   basePosition: THREE.Vector3;
+  baseQuaternion: THREE.Quaternion;
   baseBox: THREE.Box3;
+}
+
+/** 包围盒沿任意轴的投影范围，用于把上下颌沿颌位轴上下排布。 */
+function axisRange(box: THREE.Box3, axis: THREE.Vector3) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let index = 0; index < 8; index += 1) {
+    const value = new THREE.Vector3(
+      index & 1 ? box.max.x : box.min.x,
+      index & 2 ? box.max.y : box.min.y,
+      index & 4 ? box.max.z : box.min.z,
+    ).dot(axis);
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
+  return { min, max, center: (min + max) / 2 };
 }
 
 interface ModelStats { meshes: number; vertices: number }
@@ -56,13 +73,15 @@ const VIEW_CARDS: ViewCard[] = [
 
 function placeCameraForPreset(
   camera: THREE.PerspectiveCamera,
-  controls: OrbitControls,
+  controls: TrackballControls,
   preset: CameraPreset,
   radius: number,
   jawAxisValue: THREE.Vector3,
   frontAxisValue: THREE.Vector3,
   openSpread = 0,
+  focusValue?: THREE.Vector3,
 ) {
+  const focus = focusValue ?? new THREE.Vector3();
   const fitRadius = radius + openSpread;
   const distance = (fitRadius / Math.sin((camera.fov * Math.PI) / 360)) * 1.08;
   const jawAxis = jawAxisValue.clone().normalize();
@@ -78,12 +97,12 @@ function placeCameraForPreset(
   else direction.copy(front).addScaledVector(jawAxis, .3).addScaledVector(right, .38).normalize();
   if (preset === 'top' || preset === 'bottom') up.copy(front);
   camera.up.copy(up);
-  camera.position.copy(direction.multiplyScalar(distance));
+  camera.position.copy(focus).addScaledVector(direction, distance);
   camera.near = Math.max(radius / 1000, 1e-5);
   camera.far = radius * 100 + distance * 4;
   camera.updateProjectionMatrix();
-  camera.lookAt(0, 0, 0);
-  controls.target.set(0, 0, 0);
+  controls.target.copy(focus);
+  camera.lookAt(focus);
   controls.update();
 }
 
@@ -94,9 +113,14 @@ function jawOf(name: string): JawKind {
 function modelLabels(models: ModelFile[]): string[] {
   const counts = new Map<string, number>();
   const base = models.map((model) => {
-    const jaw = jawOf(model.name);
-    if (jaw === 'upper') return /situ|原位/i.test(model.name) ? '上颌（原位）' : '上颌';
-    if (jaw === 'lower') return '下颌';
+    const info = scanLayerInfo(model.name);
+    if (info.biteRecord) return '咬合记录';
+    if (/total\s*jaw|totaljaw|full\s*jaw|fulljaw|全颌/i.test(model.name)) {
+      const index = model.name.match(/(\d+)(?=\.[^.]+$)/)?.[1];
+      return index === undefined ? '全颌扫描' : `全颌扫描 ${Number(index) + 1}`;
+    }
+    if (info.jaw === 'upper') return info.secondary ? '上颌（附加扫描）' : '上颌主扫描';
+    if (info.jaw === 'lower') return info.secondary ? '下颌（附加扫描）' : '下颌主扫描';
     return model.name.replace(/\.[^.]+$/, '');
   });
   return base.map((label) => {
@@ -157,14 +181,18 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera>();
-  const controlsRef = useRef<OrbitControls>();
+  const controlsRef = useRef<TrackballControls>();
+  const refitRef = useRef<(fitRadius?: number) => void>(() => {});
+  const upperFocusRef = useRef(new THREE.Vector3());
+  const lowerFocusRef = useRef(new THREE.Vector3());
   const gridRef = useRef<THREE.GridHelper>();
   const loadedRef = useRef<LoadedModel[]>([]);
+  const centerRef = useRef(new THREE.Vector3());
   const radiusRef = useRef(1);
   const biteAxisRef = useRef(new THREE.Vector3(0, 1, 0));
   const frontAxisRef = useRef(new THREE.Vector3(0, 0, 1));
-  const biteGapRef = useRef(1);
   const openBiteRef = useRef(false);
+  const autoRotateRef = useRef(false);
   const needsRenderRef = useRef(true);
   const hiddenRef = useRef<Record<string, boolean>>({});
   const defaultHiddenRef = useRef<Record<string, boolean>>({});
@@ -224,7 +252,7 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
     let disposed = false;
     let frame = 0;
     let renderer: THREE.WebGLRenderer | undefined;
-    let controls: OrbitControls | undefined;
+    let controls: TrackballControls | undefined;
     let scene: THREE.Scene | undefined;
     let camera: THREE.PerspectiveCamera | undefined;
     let grid: THREE.GridHelper | undefined;
@@ -237,10 +265,22 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
       placeCameraForPreset(
         camera, controls, preset, radiusRef.current || 1,
         biteAxisRef.current, frontAxisRef.current,
-        openBiteRef.current ? biteGapRef.current * .5 : 0,
+        0,
       );
       controls.update();
     };
+
+    // 开颌展开后按实际排布重新取景：正面观察竖排展开的上下颌颌面。
+    const fitFront = (fitRadius?: number) => {
+      if (!camera || !controls) return;
+      placeCameraForPreset(
+        camera, controls, 'front', fitRadius ?? (radiusRef.current || 1),
+        biteAxisRef.current, frontAxisRef.current, 0,
+      );
+      controls.update();
+      needsRenderRef.current = true;
+    };
+    refitRef.current = fitFront;
 
     const setDirectVisibility = (key: ViewKey) => {
       for (const item of loaded) {
@@ -305,40 +345,49 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
           const object = await buildModelObject(model, manager);
           if (disposed) { disposeObject(object); return; }
           root.add(object);
-          loaded.push({ path: model.path, name: model.name, jaw: jawOf(model.name), object, basePosition: object.position.clone(), baseBox: new THREE.Box3().setFromObject(object) });
+          loaded.push({
+            path: model.path, name: model.name, jaw: jawOf(model.name), object,
+            basePosition: object.position.clone(),
+            baseQuaternion: object.quaternion.clone(),
+            baseBox: new THREE.Box3().setFromObject(object),
+          });
         }
 
         const combined = new THREE.Box3();
         const upperBox = new THREE.Box3();
         const lowerBox = new THREE.Box3();
+        const upperFocus = new THREE.Vector3();
+        const lowerFocus = new THREE.Vector3();
         for (const item of loaded) {
+          // 相机、咬合轴与开颌排布只依据默认主扫描层；隐藏的附加层不参与计算。
+          if (defaultHiddenRef.current[item.path]) continue;
           const box = new THREE.Box3().setFromObject(item.object);
           combined.union(box);
           if (item.jaw === 'upper') upperBox.union(box);
           if (item.jaw === 'lower') lowerBox.union(box);
         }
+        if (combined.isEmpty()) {
+          for (const item of loaded) combined.union(new THREE.Box3().setFromObject(item.object));
+        }
         const center = combined.getCenter(new THREE.Vector3());
         const size = combined.getSize(new THREE.Vector3());
         const radius = Math.max(size.length() / 2, 1e-3);
         root.position.sub(center);
+        upperFocus.copy(upperBox.getCenter(new THREE.Vector3())).sub(center);
+        lowerFocus.copy(lowerBox.getCenter(new THREE.Vector3())).sub(center);
+        upperFocusRef.current.copy(upperFocus);
+        lowerFocusRef.current.copy(lowerFocus);
+        centerRef.current.copy(center);
         radiusRef.current = radius;
         if (!upperBox.isEmpty() && !lowerBox.isEmpty()) {
           const upperCenter = upperBox.getCenter(new THREE.Vector3());
           const lowerCenter = lowerBox.getCenter(new THREE.Vector3());
           const axis = upperCenter.clone().sub(lowerCenter);
-          const centerDistance = axis.length();
-          if (centerDistance > radius * .08) biteAxisRef.current = axis.normalize();
+          if (axis.length() > radius * .08) biteAxisRef.current = axis.normalize();
           const jawAxis = biteAxisRef.current;
           // 前向必须与颌位轴垂直；Z 轴朝上的模型不能直接沿用 Y 轴假设。
           const fallbackFront = Math.abs(jawAxis.z) > .85 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
           frontAxisRef.current = fallbackFront.addScaledVector(jawAxis, -fallbackFront.dot(jawAxis)).normalize();
-          // 上下颌沿颌位轴的半厚度之和 + 实际重叠量，确保开颌后不再互相穿插。
-          const upperHalf = Math.abs(upperBox.getSize(new THREE.Vector3()).dot(jawAxis)) / 2;
-          const lowerHalf = Math.abs(lowerBox.getSize(new THREE.Vector3()).dot(jawAxis)) / 2;
-          const requiredCenterDistance = upperHalf + lowerHalf + radius * .16;
-          biteGapRef.current = Math.max(radius * .16, requiredCenterDistance - centerDistance);
-        } else {
-          biteGapRef.current = radius * .55;
         }
 
         scene.add(new THREE.HemisphereLight('#ffffff', '#b7c5cb', 1.65));
@@ -365,17 +414,18 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.05;
         host.appendChild(renderer.domElement);
-        controls = new OrbitControls(camera, renderer.domElement);
-        // 关闭惯性阻尼，拖动量直接映射到相机旋转，避免“拖着慢半拍”。
-        controls.enableDamping = false;
-        controls.rotateSpeed = 1;
+        controls = new TrackballControls(camera, renderer.domElement);
+        // 轨迹球不锁定世界上方向，颌面视角后仍按当前屏幕方向拖动；staticMoving 关闭惯性。
+        controls.staticMoving = true;
+        controls.dynamicDampingFactor = 1;
+        controls.rotateSpeed = 1.15;
         controls.zoomSpeed = 1.05;
-        controls.panSpeed = .9;
-        controls.autoRotateSpeed = 1.25;
+        controls.panSpeed = .8;
         controls.minDistance = radius * .28;
         controls.maxDistance = radius * 12;
+        controls.handleResize();
+        renderer.domElement.style.touchAction = 'none';
         controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-        controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
         controls.addEventListener('change', () => { needsRenderRef.current = true; });
         controls.addEventListener('start', () => { setActiveView('overview'); needsRenderRef.current = true; });
         applyCamera('free');
@@ -401,9 +451,20 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
 
         const animate = () => {
           frame = requestAnimationFrame(animate);
-          const rotating = controls?.autoRotate;
-          if (rotating) controls?.update();
+          const rotating = autoRotateRef.current;
+          if (rotating && camera && controls && !openBiteRef.current) {
+            const axis = camera.up.clone().normalize();
+            const rotation = new THREE.Quaternion().setFromAxisAngle(axis, .007);
+            camera.position.sub(controls.target).applyQuaternion(rotation).add(controls.target);
+          }
+          // TrackballControls 在 update() 内根据指针位移计算旋转并触发 change，
+          // 因此必须先更新控制器，再按 change 标记渲染，否则拖动不会产生画面变化。
+          controls?.update();
           if ((rotating || needsRenderRef.current) && renderer && scene && camera) {
+            const width = host.clientWidth;
+            const height = host.clientHeight;
+            renderer.setViewport(0, 0, width, height);
+            renderer.setClearColor('#f7f9fb', 1);
             renderer.render(scene, camera);
             needsRenderRef.current = false;
           }
@@ -413,7 +474,10 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
           if (!renderer || !camera || !host.clientWidth || !host.clientHeight) return;
           camera.aspect = host.clientWidth / host.clientHeight;
           camera.updateProjectionMatrix();
+          // setSize 会清空画布，必须重新标记渲染，否则开颌切换布局后会留下空白画面。
           renderer.setSize(host.clientWidth, host.clientHeight);
+          controls?.handleResize();
+          needsRenderRef.current = true;
         });
         resizeObserver.observe(host);
         // 等首帧和布局稳定后生成真实模型视角缩略图。
@@ -469,14 +533,71 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
   }, [hidden, opacity, wireframe, sceneVersion]);
 
   useEffect(() => {
-    const axis = biteAxisRef.current;
-    const gap = biteGapRef.current;
-    for (const item of loadedRef.current) {
-      const sign = openBite && item.jaw === 'upper' ? 1 : openBite && item.jaw === 'lower' ? -1 : 0;
-      item.object.position.copy(item.basePosition).addScaledVector(axis, sign * gap / 2);
-    }
+    const items = loadedRef.current;
+    if (!items.length) return;
     openBiteRef.current = openBite;
     needsRenderRef.current = true;
+    const restore = (item: LoadedModel) => {
+      item.object.quaternion.copy(item.baseQuaternion);
+      item.object.position.copy(item.basePosition);
+    };
+    if (!openBite) {
+      items.forEach(restore);
+      return;
+    }
+
+    const jawAxis = biteAxisRef.current.clone().normalize();
+    const front = frontAxisRef.current.clone().normalize();
+    const right = new THREE.Vector3().crossVectors(jawAxis, front).normalize();
+    // 上颌颌面朝下、下颌颌面朝上；各转 90° 让两个颌面同时朝向观察者，
+    // 于是一个在上、一个在下，形成竖向摊开的平面展开效果。
+    const rotations = {
+      upper: new THREE.Quaternion().setFromUnitVectors(jawAxis.clone().negate(), front.clone()),
+      lower: new THREE.Quaternion().setFromUnitVectors(jawAxis.clone(), front.clone()),
+    };
+    const pivots = { upper: upperFocusRef.current, lower: lowerFocusRef.current };
+    const center = centerRef.current;
+    for (const item of items) {
+      if (item.jaw !== 'upper' && item.jaw !== 'lower') { restore(item); continue; }
+      const jaw = item.jaw;
+      const rotation = rotations[jaw].clone().multiply(item.baseQuaternion);
+      // 以颌面中心为轴心旋转，避免整块模型被甩离画面。
+      const pivotLocal = pivots[jaw].clone().add(center);
+      const geometryPoint = pivotLocal.clone().sub(item.basePosition)
+        .applyQuaternion(item.baseQuaternion.clone().invert());
+      item.object.quaternion.copy(rotation);
+      item.object.position.copy(pivotLocal).sub(geometryPoint.applyQuaternion(rotation));
+    }
+
+    // 上下颌沿颌位轴上下排布，并在观察方向上对齐，保证两片颌面都正对相机。
+    const boxes = { upper: new THREE.Box3(), lower: new THREE.Box3() };
+    for (const item of items) {
+      if (item.jaw !== 'upper' && item.jaw !== 'lower') continue;
+      if (defaultHiddenRef.current[item.path]) continue;
+      item.object.updateWorldMatrix(true, true);
+      boxes[item.jaw].union(new THREE.Box3().setFromObject(item.object));
+    }
+    const gap = Math.max(radiusRef.current * .04, 1e-4);
+    const overall = new THREE.Box3();
+    for (const jaw of ['upper', 'lower'] as const) {
+      const box = boxes[jaw];
+      if (box.isEmpty()) continue;
+      const horizontal = axisRange(box, right);
+      const depth = axisRange(box, front);
+      const vertical = axisRange(box, jawAxis);
+      const delta = right.clone().multiplyScalar(-horizontal.center)
+        .addScaledVector(front, -depth.center)
+        .addScaledVector(jawAxis, jaw === 'upper' ? gap / 2 - vertical.min : -gap / 2 - vertical.max);
+      box.translate(delta);
+      for (const item of items) if (item.jaw === jaw) item.object.position.add(delta);
+      overall.union(box);
+    }
+    if (overall.isEmpty()) {
+      refitRef.current?.();
+      return;
+    }
+    const fitRadius = Math.max(overall.getSize(new THREE.Vector3()).length() / 2, radiusRef.current * .2);
+    refitRef.current?.(fitRadius);
   }, [openBite, sceneVersion]);
 
   useEffect(() => {
@@ -485,7 +606,7 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
   }, [showGrid, sceneVersion]);
 
   useEffect(() => {
-    if (controlsRef.current) controlsRef.current.autoRotate = autoRotate;
+    autoRotateRef.current = autoRotate;
     needsRenderRef.current = true;
   }, [autoRotate]);
 
@@ -502,7 +623,6 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
     placeCameraForPreset(
       camera, controls, preset, radiusRef.current || 1,
       biteAxisRef.current, frontAxisRef.current,
-      openBiteRef.current ? biteGapRef.current * .5 : 0,
     );
     controls.update();
     needsRenderRef.current = true;
@@ -526,9 +646,11 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
     const next = !openBite;
     setOpenBite(next);
     openBiteRef.current = next;
-    // 开颌后使用正面略俯视，完整展示上下颌之间的空间；再次点击恢复咬合。
     setActiveView('overview');
-    requestAnimationFrame(() => applyCamera(next ? 'free' : 'front'));
+    // 开颌时只显示主扫描层，避免附加扫描与咬合记录叠在一起。
+    setHidden({ ...defaultHiddenRef.current });
+    if (!next) requestAnimationFrame(() => applyCamera('free'));
+    needsRenderRef.current = true;
   };
 
   const dolly = (factor: number) => {
@@ -563,7 +685,11 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
   </div>;
 
   return <div className={`scan-model-viewer${fullscreen ? ' is-fullscreen' : ''}`} ref={wrapRef}>
-    <div className="scan-model-viewport" ref={hostRef} onDoubleClick={() => applyCamera('free')}>
+    <div
+      className="scan-model-viewport"
+      ref={hostRef}
+      onDoubleClick={() => applyCamera('free')}
+    >
       {loading && !error && <div className="scan-viewer-loading"><LoaderCircle size={26} className="spin" /><span>正在读取口扫模型…</span></div>}
       {error && <div className="scan-viewer-error">
         <strong>三维模型无法直接显示</strong><span>{error}</span>
@@ -574,6 +700,7 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
         <aside className={`scan-model-panel${panelCollapsed ? ' is-collapsed' : ''}`} aria-label="模型列表">
           {!panelCollapsed && <>
             <h3>模型列表</h3>
+            {models.length > 2 && <p className="scan-model-layer-tip">重复扫描与咬合记录默认隐藏，可手动开启</p>}
             <div className="scan-model-rows">
               {models.map((model, index) => {
                 const isHidden = !!hidden[model.path];
@@ -625,11 +752,12 @@ export function ScanModelViewer({ asset, infoOpen, onToggleInfo }: { asset: Clin
           <span />开颌
         </button>}
 
-        <span className="scan-model-hint">左键旋转 · 滚轮缩放 · 右键平移</span>
+        <span className="scan-model-hint">{openBite ? '开颌：上颌向上、下颌向下摊开颌面 · 拖动旋转' : '左键旋转 · 滚轮缩放 · 右键平移'}</span>
+        {openBite && <div className="scan-split-labels" aria-hidden="true"><span>上颌 · 颌面向上展开</span><span>下颌 · 颌面向下展开</span></div>}
       </>}
     </div>
 
-    {!loading && !error && !unsupported && <div className="scan-view-dock" role="group" aria-label="模型视角">
+    {!loading && !error && !openBite && <div className="scan-view-dock" role="group" aria-label="模型视角">
       {VIEW_CARDS.map((card) => <button
         key={card.key} type="button"
         className={`scan-view-card${activeView === card.key ? ' active' : ''}`}

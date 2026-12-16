@@ -6,6 +6,7 @@ import {
   type TaxProfile,
 } from '@/domain/taxAnalysis';
 import { baseFields, BusinessError, requireActor } from './repository';
+import { hasPermission } from '@/domain/permissions';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
 
@@ -20,7 +21,7 @@ export async function saveTaxProfile(
   actorId: string,
 ): Promise<TaxProfile> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅管理员可维护税务档案。');
+  if (!hasPermission(actor, 'action.taxManage')) throw new BusinessError('FORBIDDEN', '当前员工无权维护税务档案。');
   const before = await db.taxProfiles.get('current');
   const timestamp = nowIso();
   const profile: TaxProfile = {
@@ -93,7 +94,7 @@ export async function saveTaxPeriodInput(
   actorId: string,
 ): Promise<TaxPeriodInput> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅管理员可录入财税测算数据。');
+  if (!hasPermission(actor, 'action.taxManage')) throw new BusinessError('FORBIDDEN', '当前员工无权录入财税测算数据。');
   const id = taxPeriodInputId(year, periodType, periodKey);
   const before = await db.taxPeriodInputs.get(id);
   const timestamp = nowIso();

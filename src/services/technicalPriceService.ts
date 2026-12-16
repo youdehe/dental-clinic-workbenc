@@ -1,9 +1,14 @@
 import * as XLSX from 'xlsx';
 import { db } from '@/data/db';
 import type { TreatmentItem } from '@/domain/types';
-import { createId, nowIso } from './id';
+import { createId, nowIso, sha256 } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requirePermission } from './repository';
+import {
+  assertRegionId, getRegionalPrice, legacyMirrorFields, LEGACY_REGION_ID, TIANJIN_REGION_ID, priceRegionName,
+  upsertRegionalPrice,
+} from './technicalPriceRegionService';
+import type { TechnicalPriceRegionId } from '@/domain/types';
 
 export type PriceLevel = 1 | 2 | 3;
 export type TechnicalPriceRow = TreatmentItem & { referencePriceVersion?: string };
@@ -31,6 +36,9 @@ export interface PriceImportPreviewRow extends PriceImportRecord {
 
 export interface PriceImportPreview {
   version: string;
+  regionId: TechnicalPriceRegionId;
+  /** 从某条官方通知的附件进入预检时记录；普通本地上传为空。 */
+  noticeId?: string;
   fileName: string;
   fileHash: string;
   rows: PriceImportPreviewRow[];
@@ -38,6 +46,8 @@ export interface PriceImportPreview {
   createCount: number;
   errorCount: number;
   skipCount: number;
+  /** 绑定地区、文件摘要、统计及全部预检行，防止确认前篡改目标地区或匹配结果。 */
+  bindingHash: string;
 }
 
 const HEADERS = {
@@ -125,8 +135,22 @@ export async function readPriceBookFile(file: File): Promise<{ records: PriceImp
   return { records, sheetName: preferred };
 }
 
-export async function buildPriceImportPreview(file: File, actorId: string): Promise<PriceImportPreview> {
+export async function buildPriceImportPreview(
+  file: File,
+  actorId: string,
+  regionId: TechnicalPriceRegionId = LEGACY_REGION_ID,
+  noticeId?: string,
+): Promise<PriceImportPreview> {
   await requirePriceAdmin(actorId);
+  assertRegionId(regionId);
+  let linkedNoticeId: string | undefined;
+  if (noticeId !== undefined) {
+    if (typeof noticeId !== 'string' || !noticeId) throw new BusinessError('PRICE_NOTICE_INVALID', '官方通知来源无效，请重新打开附件。');
+    if (regionId !== TIANJIN_REGION_ID) throw new BusinessError('PRICE_NOTICE_REGION', '只有天津官方通知可以关联到天津地区导入。');
+    const notice = await db.officialPriceNotices.get(noticeId);
+    if (!notice || notice.regionId !== regionId) throw new BusinessError('PRICE_NOTICE_INVALID', '官方通知不存在或地区不匹配，请刷新后重试。');
+    linkedNoticeId = notice.id;
+  }
   const { records } = await readPriceBookFile(file);
   const items = await db.treatmentItems.toArray();
   const consumed = new Set<string>();
@@ -162,38 +186,65 @@ export async function buildPriceImportPreview(file: File, actorId: string): Prom
   });
   const version = `price-upload-${nowIso().replace(/\D/g, '').slice(0, 14)}-${createId().slice(-5)}`;
   let fileHash = '';
-  try {
-    if (globalThis.crypto?.subtle) {
-      const buffer = await file.arrayBuffer();
-      const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
-      fileHash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-    }
-  } catch { fileHash = ''; }
-  return {
-    version, fileName: file.name, fileHash, rows,
+  try { fileHash = (await sha256(file)).toUpperCase(); } catch { fileHash = ''; }
+  const counts = {
     updateCount: rows.filter((row) => row.action === 'UPDATE').length,
     createCount: rows.filter((row) => row.action === 'CREATE').length,
     errorCount: rows.filter((row) => row.action === 'ERROR').length,
     skipCount: rows.filter((row) => row.action === 'SKIP').length,
   };
+  const unsigned = { version, regionId, noticeId: linkedNoticeId, fileName: file.name, fileHash, rows, ...counts };
+  return { ...unsigned, bindingHash: await hashPreviewBinding(unsigned) };
+}
+
+type PricePreviewBindingInput = Omit<PriceImportPreview, 'bindingHash'>;
+
+async function hashPreviewBinding(preview: PricePreviewBindingInput): Promise<string> {
+  // 这是完整性校验而非密钥签名；确认时重算，阻止普通状态篡改。攻击者若同时改哈希仍会经过项目现状复核与权限校验。
+  const canonical = JSON.stringify({
+    version: preview.version,
+    regionId: preview.regionId,
+    noticeId: preview.noticeId ?? null,
+    fileName: preview.fileName,
+    fileHash: preview.fileHash,
+    updateCount: preview.updateCount,
+    createCount: preview.createCount,
+    errorCount: preview.errorCount,
+    skipCount: preview.skipCount,
+    rows: preview.rows.map((row) => row && typeof row === 'object' ? [
+      row.rowNumber, row.officialCode, row.name, row.unit,
+      row.level1Fen, row.level2Fen, row.level3Fen, row.sourceRow,
+      row.categoryName, row.pricingNote, row.exclusions,
+      row.action, row.treatmentItemId, row.matchedName, row.message,
+    ] : null),
+  });
+  return (await sha256(new Blob([canonical]))).toUpperCase();
 }
 
 async function requirePriceAdmin(actorId: string): Promise<void> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '只有门诊管理员可以上传或批量采用技术价格。');
+  await requirePermission(actorId, 'action.labPriceManage', '只有被授权维护加工厂价格的员工可以上传或批量采用技术价格。');
 }
 
-function validatePriceImportPreview(preview: PriceImportPreview): void {
+async function validatePriceImportPreview(preview: PriceImportPreview): Promise<void> {
   if (!preview || !/^price-upload-[\w-]+$/.test(preview.version ?? '') || !Array.isArray(preview.rows)) {
     throw new BusinessError('PRICE_IMPORT_PREVIEW_INVALID', '价格预检结果无效，请重新上传文件。');
   }
-  const count = (action: string) => preview.rows.filter((row) => row.action === action).length;
+  assertRegionId(preview.regionId);
+  if (typeof preview.fileName !== 'string' || !preview.fileName || typeof preview.fileHash !== 'string'
+    || (preview.noticeId !== undefined && (typeof preview.noticeId !== 'string' || !preview.noticeId))
+    || typeof preview.bindingHash !== 'string' || !Number.isInteger(preview.updateCount)
+    || !Number.isInteger(preview.createCount) || !Number.isInteger(preview.errorCount)
+    || !Number.isInteger(preview.skipCount)) {
+    throw new BusinessError('PRICE_IMPORT_PREVIEW_INVALID', '预检信息不完整，请重新上传文件。');
+  }
+  const count = (action: string) => preview.rows.filter((row) => row?.action === action).length;
   if (preview.updateCount !== count('UPDATE') || preview.createCount !== count('CREATE')
     || preview.errorCount !== count('ERROR') || preview.skipCount !== count('SKIP')) {
     throw new BusinessError('PRICE_IMPORT_PREVIEW_INVALID', '预检统计已被改动，请重新上传文件。');
   }
   for (const row of preview.rows) {
-    if (!Number.isInteger(row.rowNumber) || (row.action !== 'ERROR' && !row.name) || !['UPDATE', 'CREATE', 'ERROR', 'SKIP'].includes(row.action)) {
+    if (!row || typeof row !== 'object' || !Number.isInteger(row.rowNumber)
+      || (row.action !== 'ERROR' && !row.name) || !['UPDATE', 'CREATE', 'ERROR', 'SKIP'].includes(row.action)) {
       throw new BusinessError('PRICE_IMPORT_PREVIEW_INVALID', '预检行不完整，请重新上传文件。');
     }
     for (const value of [row.level1Fen, row.level2Fen, row.level3Fen]) {
@@ -205,17 +256,21 @@ function validatePriceImportPreview(preview: PriceImportPreview): void {
       throw new BusinessError('PRICE_IMPORT_PREVIEW_INVALID', `第${row.rowNumber}行缺少匹配项目，请重新预检。`);
     }
   }
+  if (!/^(?:[A-F0-9]{64}|FNV1A-[A-F0-9]{1,8})$/.test(preview.bindingHash ?? '')
+    || await hashPreviewBinding(preview) !== preview.bindingHash) {
+    throw new BusinessError('PRICE_IMPORT_PREVIEW_INVALID', '预检内容或目标地区已被改动，请重新上传文件。');
+  }
 }
 
 export async function commitPriceImport(preview: PriceImportPreview, actorId: string): Promise<{ updated: number; created: number }> {
   await requirePriceAdmin(actorId);
-  validatePriceImportPreview(preview);
+  await validatePriceImportPreview(preview);
   const valid = preview.rows.filter((row) => row.action === 'UPDATE' || row.action === 'CREATE');
   if (!valid.length) throw new BusinessError('PRICE_IMPORT_EMPTY', '没有可导入的有效行。');
   if (preview.rows.some((row) => row.action === 'ERROR')) {
     throw new BusinessError('PRICE_IMPORT_HAS_ERRORS', '仍有错误行，请移除或修正后重新预检；不会只导入部分数据。');
   }
-  return db.transaction('rw', [db.treatmentItems, db.chargeCategories, db.outbox, db.auditEvents, db.meta], async () => {
+  return db.transaction('rw', [db.treatmentItems, db.technicalRegionalPrices, db.technicalPriceBatches, db.officialPriceNotices, db.chargeCategories, db.outbox, db.auditEvents, db.meta], async () => {
     const existingBatch = await db.meta.get(`technicalPrice.import.${preview.version}`);
     if (existingBatch) {
       const saved = JSON.parse(existingBatch.value) as { updated?: number; created?: number };
@@ -224,6 +279,14 @@ export async function commitPriceImport(preview: PriceImportPreview, actorId: st
       }
     }
     const timestamp = nowIso();
+    let linkedNotice: { id: string; regionId: string; syncVersion: number } | undefined;
+    if (preview.noticeId) {
+      const notice = await db.officialPriceNotices.get(preview.noticeId);
+      if (!notice || notice.regionId !== preview.regionId) {
+        throw new BusinessError('PRICE_NOTICE_INVALID', '关联的官方通知已不存在或地区不匹配，整批未导入，请重新从通知附件开始预检。');
+      }
+      linkedNotice = notice;
+    }
     const categories = await db.chargeCategories.toArray();
     const occupiedCodes = new Set((await db.treatmentItems.toArray()).map((item) => item.code.toLowerCase()));
     const occupiedNames = new Set((await db.treatmentItems.toArray()).map((item) => normalizePriceName(item.name)));
@@ -234,20 +297,34 @@ export async function commitPriceImport(preview: PriceImportPreview, actorId: st
         const before = await db.treatmentItems.get(row.treatmentItemId!);
         if (!before) throw new BusinessError('PRICE_IMPORT_ITEM_MISSING', `第${row.rowNumber}行匹配项目已被删除，整批已回滚，请重新上传预检。`);
         if (before.name !== row.matchedName) throw new BusinessError('PRICE_IMPORT_ITEM_CHANGED', `第${row.rowNumber}行项目名称已变化，整批未写入，请重新上传预检。`);
-        const saved: TreatmentItem = {
-          ...before,
-          level1PriceFen: row.level1Fen ?? before.level1PriceFen,
-          level2PriceFen: row.level2Fen ?? before.level2PriceFen,
-          level3PriceFen: row.level3Fen ?? before.level3PriceFen,
+        const previousRegion = await getRegionalPrice(preview.regionId, before.id);
+        const { price: regional } = await upsertRegionalPrice(preview.regionId, {
+          treatmentItemId: before.id,
+          level1PriceFen: row.level1Fen ?? previousRegion?.level1PriceFen,
+          level2PriceFen: row.level2Fen ?? previousRegion?.level2PriceFen,
+          level3PriceFen: row.level3Fen ?? previousRegion?.level3PriceFen,
+          sourceRow: row.sourceRow ?? previousRegion?.sourceRow
+            ?? (preview.regionId === LEGACY_REGION_ID ? before.sourceRow : undefined),
+          sourceFileHash: preview.fileHash || previousRegion?.sourceFileHash,
           referencePriceVersion: preview.version,
           referencePriceUpdatedAt: timestamp,
-          pricingNote: row.pricingNote ?? before.pricingNote,
-          exclusions: row.exclusions ?? before.exclusions,
-          updatedAt: timestamp,
-          syncVersion: before.syncVersion + 1,
-        };
-        await db.treatmentItems.put(saved);
-        await queueUpsert('TreatmentItem', saved);
+          pricingNote: row.pricingNote ?? previousRegion?.pricingNote
+            ?? (preview.regionId === LEGACY_REGION_ID ? before.pricingNote : undefined),
+          exclusions: row.exclusions ?? previousRegion?.exclusions
+            ?? (preview.regionId === LEGACY_REGION_ID ? before.exclusions : undefined),
+          noticeId: preview.noticeId ?? previousRegion?.noticeId,
+        }, timestamp);
+        let saved = before;
+        if (preview.regionId === LEGACY_REGION_ID) {
+          saved = {
+            ...before,
+            ...legacyMirrorFields(regional),
+            updatedAt: timestamp,
+            syncVersion: before.syncVersion + 1,
+          };
+          await db.treatmentItems.put(saved);
+          await queueUpsert('TreatmentItem', saved);
+        }
         updated += 1;
       } else {
         const code = row.officialCode || `UPLOAD-${row.rowNumber}`;
@@ -275,23 +352,61 @@ export async function commitPriceImport(preview: PriceImportPreview, actorId: st
           reviewStatus: 'PRICE_PENDING',
           sourceRow: row.sourceRow,
           sourcePriceText: [row.level1Fen, row.level2Fen, row.level3Fen].map((v) => v === undefined ? '' : (v / 100).toFixed(2)).join(' / '),
+          ...(preview.regionId === LEGACY_REGION_ID ? {
+            level1PriceFen: row.level1Fen,
+            level2PriceFen: row.level2Fen,
+            level3PriceFen: row.level3Fen,
+            referencePriceVersion: preview.version,
+            referencePriceUpdatedAt: timestamp,
+            pricingNote: row.pricingNote,
+            exclusions: row.exclusions,
+          } : {}),
+        };
+        await db.treatmentItems.add(item);
+        await upsertRegionalPrice(preview.regionId, {
+          treatmentItemId: item.id,
           level1PriceFen: row.level1Fen,
           level2PriceFen: row.level2Fen,
           level3PriceFen: row.level3Fen,
+          sourceRow: row.sourceRow,
+          sourceFileHash: preview.fileHash || undefined,
           referencePriceVersion: preview.version,
           referencePriceUpdatedAt: timestamp,
           pricingNote: row.pricingNote,
           exclusions: row.exclusions,
-        };
-        await db.treatmentItems.add(item);
+          noticeId: preview.noticeId,
+        }, timestamp);
         occupiedCodes.add(code.toLowerCase());
         occupiedNames.add(normalizePriceName(item.name));
         await queueUpsert('TreatmentItem', item);
         created += 1;
       }
     }
-    await db.meta.put({ key: `technicalPrice.import.${preview.version}`, value: JSON.stringify({ fileName: preview.fileName, fileHash: preview.fileHash, at: timestamp, updated, created, actorId }) });
-    await recordAudit({ actorId, action: 'IMPORT', entityType: 'TechnicalPriceBook', entityId: preview.version, summary: `上传技术价格 ${preview.fileName}：更新参考价${updated}项，新增待定价${created}项`, metadata: { fileName: preview.fileName, fileHash: preview.fileHash, version: preview.version, previewJson: JSON.stringify(preview) } });
+    const batch = {
+      ...baseFields(),
+      regionId: preview.regionId,
+      version: preview.version,
+      fileName: preview.fileName,
+      fileHash: preview.fileHash,
+      actorId,
+      updated,
+      created,
+      skipped: preview.skipCount,
+      importedAt: timestamp,
+      noticeId: preview.noticeId,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await db.technicalPriceBatches.add(batch);
+    if (linkedNotice) {
+      await db.officialPriceNotices.update(linkedNotice.id, {
+        importedBatchId: batch.id,
+        updatedAt: timestamp,
+        syncVersion: linkedNotice.syncVersion + 1,
+      });
+    }
+    await db.meta.put({ key: `technicalPrice.import.${preview.version}`, value: JSON.stringify({ regionId: preview.regionId, noticeId: preview.noticeId, fileName: preview.fileName, fileHash: preview.fileHash, at: timestamp, updated, created, actorId, batchId: batch.id }) });
+    await recordAudit({ actorId, action: 'IMPORT', entityType: 'TechnicalPriceBook', entityId: preview.version, summary: `上传${priceRegionName(preview.regionId)}技术价格 ${preview.fileName}：更新参考价${updated}项，新增待定价${created}项`, metadata: { regionId: preview.regionId, noticeId: preview.noticeId, fileName: preview.fileName, fileHash: preview.fileHash, version: preview.version, previewJson: JSON.stringify(preview) } });
     return { updated, created };
   });
 }
@@ -300,10 +415,12 @@ export async function adoptTechnicalPrices(
   items: Array<{ id: string; expectedPrice: number; priceFen: number }>,
   level: PriceLevel,
   actorId: string,
+  regionId: TechnicalPriceRegionId = LEGACY_REGION_ID,
 ): Promise<number> {
   await requirePriceAdmin(actorId);
+  assertRegionId(regionId);
   if (!items.length) throw new BusinessError('PRICE_ADOPT_EMPTY', '请选择有有效参考价的项目。');
-  return db.transaction('rw', [db.treatmentItems, db.outbox, db.auditEvents], async () => {
+  return db.transaction('rw', [db.treatmentItems, db.technicalRegionalPrices, db.outbox, db.auditEvents], async () => {
     const timestamp = nowIso();
     let adopted = 0;
     for (const selection of items) {
@@ -312,10 +429,30 @@ export async function adoptTechnicalPrices(
       if (before.price !== selection.expectedPrice) {
         throw new BusinessError('PRICE_ADOPT_CONFLICT', `「${before.name}」当前售价已变化，整批未采用，请刷新预览后重试。`);
       }
-      if (!Number.isInteger(selection.priceFen) || selection.priceFen <= 0) {
-        throw new BusinessError('PRICE_ADOPT_INVALID', `「${before.name}」没有有效的正数${level}级价格，整批未采用。`);
+      let regional = await getRegionalPrice(regionId, before.id);
+      if (!regional && regionId === LEGACY_REGION_ID) {
+        // 兼容未跑初始化的直接服务调用/旧测试夹具；天津绝不从旧字段回退。
+        const migrated = await upsertRegionalPrice(LEGACY_REGION_ID, {
+          treatmentItemId: before.id,
+          level1PriceFen: before.level1PriceFen,
+          level2PriceFen: before.level2PriceFen,
+          level3PriceFen: before.level3PriceFen,
+          sourceRow: before.sourceRow,
+          sourceFileHash: before.sourceFileHash,
+          referencePriceVersion: before.referencePriceVersion ?? before.priceBookVersion,
+          referencePriceUpdatedAt: before.referencePriceUpdatedAt,
+          pricingNote: before.pricingNote,
+          exclusions: before.exclusions,
+        }, timestamp);
+        regional = migrated.price;
       }
-      const price = selection.priceFen / 100;
+      const authoritativeFen = regional?.[`level${level}PriceFen` as const];
+      if (!Number.isInteger(authoritativeFen) || (authoritativeFen ?? 0) <= 0
+        || authoritativeFen !== selection.priceFen) {
+        throw new BusinessError('PRICE_ADOPT_INVALID', `「${before.name}」在${priceRegionName(regionId)}没有有效的正数${level}级价格，或参考价已变化，整批未采用。`);
+      }
+      const price = authoritativeFen / 100;
+      const referencePriceVersion = regional?.referencePriceVersion;
       const saved: TreatmentItem = {
         ...before,
         price,
@@ -328,7 +465,7 @@ export async function adoptTechnicalPrices(
       };
       await db.treatmentItems.put(saved);
       await queueUpsert('TreatmentItem', saved);
-      await recordAudit({ actorId, action: 'UPDATE', entityType: 'TreatmentItem', entityId: before.id, summary: `采用${level}级技术价格：${before.name} ¥${before.price} → ¥${price}`, before: { price: before.price, reviewStatus: before.reviewStatus }, after: { price: saved.price, reviewStatus: saved.reviewStatus, clinicPriceLevel: level } });
+      await recordAudit({ actorId, action: 'UPDATE', entityType: 'TreatmentItem', entityId: before.id, summary: `采用${priceRegionName(regionId)}${level}级技术价格：${before.name} ¥${before.price} → ¥${price}`, before: { price: before.price, reviewStatus: before.reviewStatus }, after: { price: saved.price, reviewStatus: saved.reviewStatus, clinicPriceLevel: level, regionId, referencePriceVersion } });
       adopted += 1;
     }
     return adopted;

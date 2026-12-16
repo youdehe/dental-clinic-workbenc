@@ -2,7 +2,7 @@ import { db } from '@/data/db';
 import type { ChargeItemKind, ConsumablePricingMode, TreatmentItem } from '@/domain/types';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { assertPermission, baseFields, BusinessError, queueUpsert, requireActor } from './repository';
 import { markPriceBookRowDeleted } from '@/data/seed';
 import { TENANT_ID, CLINIC_ID } from '@/data/db';
 import { chargeKindInventoryFields } from '@/domain/chargeKindRules';
@@ -70,7 +70,8 @@ export async function saveTreatmentItem(input: TreatmentItemInput, actorId: stri
     const sortOrder = input.sortOrder ?? before?.sortOrder ?? await db.treatmentItems.count();
     const hasOwn = (field: keyof TreatmentItemInput) => Object.prototype.hasOwnProperty.call(input, field);
     const kindProvided = input.kind !== undefined;
-    if (kindProvided && !['SERVICE', 'CONSUMABLE', 'PRODUCT', 'MEMBERSHIP', 'OTHER', 'UNCONFIRMED'].includes(String(input.kind))) {
+    const validKinds: ChargeItemKind[] = ['SERVICE', 'CONSUMABLE', 'PRODUCT', 'MEMBERSHIP', 'OTHER', 'UNCONFIRMED'];
+    if (kindProvided && (typeof input.kind !== 'string' || !validKinds.includes(input.kind))) {
       throw new BusinessError('CHARGE_KIND_INVALID', '费用性质无效，请刷新后重新选择。');
     }
     const kind: ChargeItemKind | undefined = !before
@@ -81,7 +82,10 @@ export async function saveTreatmentItem(input: TreatmentItemInput, actorId: stri
     const kindTouched = kindChanged || confirmsKind;
     const wasConsumable = before?.kind === 'CONSUMABLE';
     const becomingConsumable = kind === 'CONSUMABLE' && !wasConsumable;
-    const requestedInventoryId = input.inventoryItemId?.trim() || undefined;
+    if (input.manualPriceReason !== undefined && typeof input.manualPriceReason !== 'string') {
+      throw new BusinessError('MANUAL_PRICE_REASON_REQUIRED', '自主定价原因格式无效，请重新填写。');
+    }
+    const requestedInventoryId = typeof input.inventoryItemId === 'string' ? input.inventoryItemId.trim() || undefined : undefined;
     const requestedReason = input.manualPriceReason?.trim() || undefined;
     const consumableConfigTouched = !!before && kind === 'CONSUMABLE' && (
       (hasOwn('inventoryItemId') && requestedInventoryId !== before.inventoryItemId)
@@ -105,8 +109,8 @@ export async function saveTreatmentItem(input: TreatmentItemInput, actorId: stri
       || (input.allowOrderDiscount !== undefined && input.allowOrderDiscount !== before.allowOrderDiscount)
       || (input.allowMembershipDiscount !== undefined && input.allowMembershipDiscount !== before.allowMembershipDiscount)
     );
-    if ((!before || kindTouched || consumableConfigTouched || discountTouched) && actor.role !== 'ADMIN') {
-      throw new BusinessError('FORBIDDEN', '只有门诊管理员可以新增项目、修改费用性质及耗材折扣、库存和定价配置。');
+    if (!before || kindTouched || consumableConfigTouched || discountTouched) {
+      assertPermission(actor, 'action.chargeCatalogManage', '只有被授权维护收费项目的员工可以新增项目、修改费用性质及耗材折扣、库存和定价配置。');
     }
     const manuallyClassified = kindTouched || before?.kindConfirmedBy === 'CLINIC_MANUAL';
     const reviewStatus = before?.reviewStatus === 'PRICE_PENDING' && input.price > 0
@@ -236,8 +240,8 @@ export async function setTreatmentItemDiscount(
   return db.transaction('rw', [db.treatmentItems, db.outbox, db.auditEvents], async () => {
     const before = await db.treatmentItems.get(id);
     if (!before) throw new BusinessError('TREATMENT_ITEM_NOT_FOUND', '收费项目不存在，可能已被删除。');
-    if (before.kind === 'CONSUMABLE' && actor.role !== 'ADMIN') {
-      throw new BusinessError('FORBIDDEN', '只有门诊管理员可以修改耗材的折扣授权。');
+    if (before.kind === 'CONSUMABLE') {
+      assertPermission(actor, 'action.chargeCatalogManage', '只有被授权维护收费项目的员工可以修改耗材的折扣授权。');
     }
     const saved: TreatmentItem = {
       ...before, [field]: value,

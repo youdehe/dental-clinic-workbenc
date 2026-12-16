@@ -30,7 +30,8 @@ export function PacksView({ cycles, devices, users, initialCycleId, onOpenCycle 
   initialCycleId?: string;
   onOpenCycle: (cycle: DisinfectionCycle) => void;
 }) {
-  const { isAdmin } = useSession();
+  const { can } = useSession();
+  const isAdmin = can('action.disinfectionPackManage');
   const navigate = useNavigate();
   const packs = useLiveQuery(() => db.disinfectionPacks.reverse().sortBy('packedAt'), [], []) ?? [];
   const usages = useLiveQuery(() => db.disinfectionUsages.toArray(), [], []) ?? [];

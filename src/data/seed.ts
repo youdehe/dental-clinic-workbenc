@@ -9,11 +9,13 @@ import {
   TREATMENT_CATEGORY_NAME,
 } from '@/domain/treatmentCatalog';
 import { DEFAULT_MATERIAL_CATALOG } from '@/domain/materialCatalogSeed';
+import { DEFAULT_CONSENT_TEMPLATES } from './defaultConsentTemplates';
 import { DEFAULT_LAB_PROJECTS } from '@/domain/labProject';
 import { CHARGE_CATALOG_20261214 } from '@/domain/chargeCatalog20261214';
 import { CHARGE_PRICE_BOOK, CHARGE_PRICE_BOOK_FILE_HASH, CHARGE_PRICE_BOOK_VERSION, type ChargePriceBookEntry } from '@/domain/chargePriceBook20261214';
 import type { ChargeItemKind } from '@/domain/types';
 import { suggestChargeKind } from '@/domain/chargeKindRules';
+import { ensureLegacyRegionalPrices } from '@/services/technicalPriceRegionService';
 
 const USERS: Array<Pick<User, 'id' | 'name' | 'role' | 'title' | 'initials' | 'color'>> = [
   { id: 'user-dentist', name: '林医生', role: 'DENTIST', title: '主治医师 · 牙周', initials: '林', color: '#2f6fed' },
@@ -64,6 +66,28 @@ export async function ensureSeedData(): Promise<void> {
       updatedAt: timestamp,
       syncVersion: 1,
     })));
+  }
+  // 用户提供的同意书 PDF 只进行一次性播种；之后删除或修改均不自动恢复、不覆盖。
+  const consentSeedKey = 'consent.defaults.seeded.20261215';
+  const consentSeed = await db.meta.get(consentSeedKey);
+  if (!consentSeed) {
+    const existingConsentKeys = new Set((await db.consentTemplates.toArray()).map((item) => item.defaultKey).filter(Boolean));
+    const missingConsents = DEFAULT_CONSENT_TEMPLATES.filter((item) => !existingConsentKeys.has(item.defaultKey));
+    const timestamp = nowIso();
+    await db.transaction('rw', [db.consentTemplates, db.meta], async () => {
+      if (missingConsents.length) {
+        await db.consentTemplates.bulkAdd(missingConsents.map(({ confidence: _confidence, sortPage: _sortPage, ...item }) => ({
+          ...item,
+          id: `consent-default-${item.defaultKey}`,
+          tenantId: TENANT_ID,
+          clinicId: CLINIC_ID,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          syncVersion: 1,
+        })));
+      }
+      await db.meta.put({ key: consentSeedKey, value: timestamp });
+    });
   }
   const meta = await db.meta.get('initialized');
   if (!meta) {
@@ -167,6 +191,7 @@ export async function ensureSeedData(): Promise<void> {
   }
   await ensureChargeCatalog20261214();
   await ensureChargePriceBook20261214();
+  await ensureLegacyRegionalPrices();
   await ensureChargeMethods();
   await ensureChargePackages();
   await ensureRecordTemplateTypes();

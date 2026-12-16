@@ -3,14 +3,14 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { CalendarCheck, Check, Plus, XCircle } from 'lucide-react';
 import { db } from '@/data/db';
-import { FOLLOW_UP_STATUS } from '@/domain/labels';
+import { followUpTypeLabel, FOLLOW_UP_STATUS } from '@/domain/labels';
 import type { FollowUp } from '@/domain/types';
-import { cancelFollowUp, completeFollowUp, formatFollowUpTime, saveFollowUp } from '@/services/followUpService';
+import { cancelFollowUp, formatFollowUpTime } from '@/services/followUpService';
+import { FollowUpExecutionModal } from '@/components/FollowUpExecutionModal';
+import { FollowUpPlanModal } from '@/components/FollowUpPlanModal';
 import { todayLocal } from '@/services/id';
 import { useSession } from '@/services/session';
-import { Badge, Button, Card, Field, Modal, Notice, PageHeader, TableEmpty, useToast } from '@/components/ui';
-import { PatientSelect } from '@/components/PatientSelect';
-import { DateTimePicker } from '@/components/DateTimePicker';
+import { Badge, Button, Field, Modal, PageHeader, TableEmpty, useToast, Card } from '@/components/ui';
 
 export function FollowUpsPage() {
   const navigate = useNavigate();
@@ -25,10 +25,6 @@ export function FollowUpsPage() {
     return requested && ['ALL', 'PENDING', 'DONE', 'CANCELLED'].includes(requested) ? requested : 'PENDING';
   });
   const [createOpen, setCreateOpen] = useState(false);
-  const [patientId, setPatientId] = useState<string>();
-  const [dueDate, setDueDate] = useState('');
-  const [type, setType] = useState<FollowUp['type']>('PERIODONTAL');
-  const [note, setNote] = useState('');
   const [completing, setCompleting] = useState<FollowUp>();
 
   useEffect(() => {
@@ -38,8 +34,6 @@ export function FollowUpsPage() {
     next.delete('new');
     setParams(next, { replace: true });
   }, [params, setParams]);
-  const [result, setResult] = useState('');
-  const [nextDueDate, setNextDueDate] = useState('');
   const [cancelling, setCancelling] = useState<FollowUp>();
   const [cancelReason, setCancelReason] = useState('');
   const followUps = useLiveQuery(() => db.followUps.reverse().sortBy('dueDate'), [], []) ?? [];
@@ -54,22 +48,6 @@ export function FollowUpsPage() {
     .filter((follow) => dueScope !== 'today' || follow.dueDate.slice(0, 10) === today)
     .filter((follow) => !requestedFrom || follow.dueDate.slice(0, 10) >= requestedFrom)
     .filter((follow) => !requestedTo || follow.dueDate.slice(0, 10) <= requestedTo), [followUps, filter, today, dueScope, requestedFrom, requestedTo]);
-
-  const create = async () => {
-    if (!patientId || !dueDate) { toast('请选择患者和复查日期', 'error'); return; }
-    try {
-      await saveFollowUp({ patientId, dueDate, type, note, assigneeId: currentUser!.id }, currentUser!.id);
-      toast('随访计划已建立'); setCreateOpen(false); setPatientId(undefined); setDueDate(''); setNote('');
-    } catch (error) { toast(error instanceof Error ? error.message : '创建失败', 'error'); }
-  };
-
-  const complete = async () => {
-    if (!completing) return;
-    try {
-      await completeFollowUp(completing.id, result, currentUser!.id, nextDueDate || undefined);
-      toast('随访结果已记录'); setCompleting(undefined); setResult(''); setNextDueDate('');
-    } catch (error) { toast(error instanceof Error ? error.message : '完成失败', 'error'); }
-  };
 
   const cancel = async () => {
     if (!cancelling) return;
@@ -106,33 +84,18 @@ export function FollowUpsPage() {
           return <tr key={follow.id}>
             <td><strong className={status === 'OVERDUE' ? 'text-red' : ''}>{formatFollowUpTime(follow.dueDate)}</strong>{status === 'OVERDUE' && <div className="cell-secondary">逾期 {daysOverdue(follow.dueDate, today)} 天</div>}</td>
             <td><button className="patient-link" onClick={() => navigate(`/patients/${follow.patientId}`)}>{patient?.name ?? '未知'}</button><div className="cell-secondary">{patient?.chartNo}</div></td>
-            <td>{FOLLOW_TYPE[follow.type]}</td><td style={{ maxWidth: 300 }}>{follow.note || '—'}</td><td>{users.find((u) => u.id === follow.assigneeId)?.name ?? '未分配'}</td>
+            <td>{followUpTypeLabel(follow)}</td><td style={{ maxWidth: 300 }}>{follow.note || follow.contentName || follow.projectName || '—'}</td><td>{users.find((u) => u.id === follow.assigneeId)?.name ?? '未分配'}</td>
             <td><Badge tone={FOLLOW_UP_STATUS[status].tone as never}>{FOLLOW_UP_STATUS[status].label}</Badge></td>
             <td style={{ maxWidth: 250 }}>{follow.result || follow.cancelReason || '—'}</td>
-            <td className="cell-actions">{follow.status === 'PENDING' && <><Button size="sm" variant="primary" icon={<Check size={13} />} onClick={() => setCompleting(follow)}>记录结果</Button><Button variant="link" size="sm" onClick={() => setCancelling(follow)}>取消</Button></>}<Button variant="link" size="sm" onClick={() => navigate(`/patients/${follow.patientId}`)}>患者</Button></td>
+            <td className="cell-actions">{follow.status === 'PENDING' && <><Button size="sm" variant="primary" icon={<Check size={13} />} onClick={() => setCompleting(follow)}>记录结果</Button><Button variant="link" size="sm" onClick={() => setCancelling(follow)}>取消</Button></>}{follow.status !== 'PENDING' && <Button variant="link" size="sm" onClick={() => setCompleting(follow)}>查看</Button>}<Button variant="link" size="sm" onClick={() => navigate(`/patients/${follow.patientId}`)}>患者</Button></td>
           </tr>;
         })}{!display.length && <TableEmpty colSpan={8} text="当前没有需要处理的随访任务" />}</tbody>
       </table>
     </Card>
 
-    <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="新建复查 / 随访计划" width={580}
-      footer={<><Button onClick={() => setCreateOpen(false)}>取消</Button><Button variant="primary" onClick={create}>保存计划</Button></>}>
-      <div className="form-grid">
-        <Field label="患者" required className="span-2"><PatientSelect value={patientId} onChange={setPatientId} /></Field>
-        <Field label="类型"><select className="select" value={type} onChange={(e) => setType(e.target.value as FollowUp['type'])}><option value="PERIODONTAL">牙周复查</option><option value="VISIT">复诊</option><option value="REPORT">报告沟通</option><option value="MATERIAL">资料补充</option></select></Field>
-        <Field label="计划日期" required><DateTimePicker trigger="input" className="input" value={dueDate} min={today} onChange={(next) => setDueDate(next)} /></Field>
-        <Field label="事项说明" className="span-2"><textarea className="textarea" value={note} onChange={(e) => setNote(e.target.value)} placeholder="如：牙周基础治疗后 6 周复查；需携带既往全景片" /></Field>
-      </div>
-    </Modal>
+    <FollowUpPlanModal open={createOpen} onClose={() => setCreateOpen(false)} />
 
-    <Modal open={!!completing} onClose={() => setCompleting(undefined)} title="记录随访结果" width={540}
-      footer={<><Button onClick={() => setCompleting(undefined)}>取消</Button><Button variant="primary" onClick={complete}>完成随访</Button></>}>
-      {completing && <Notice tone="blue">{patientMap.get(completing.patientId)?.name} · 计划 {formatFollowUpTime(completing.dueDate)}</Notice>}
-      <div style={{ marginTop: 13, display: 'grid', gap: 13 }}>
-        <Field label="本次结果 / 患者反馈" required><textarea className="textarea" value={result} onChange={(e) => setResult(e.target.value)} placeholder="记录已接通、预约到院、暂缓、拒访等客观结果；未联系上也需如实记录。" /></Field>
-        <Field label="生成下一次计划（可选）" hint="填写后将创建新的待随访任务，原任务保持已完成"><DateTimePicker trigger="input" className="input" value={nextDueDate} onChange={(next) => setNextDueDate(next)} /></Field>
-      </div>
-    </Modal>
+    <FollowUpExecutionModal target={completing} patient={completing ? patientMap.get(completing.patientId) : undefined} onClose={() => setCompleting(undefined)} />
 
     <Modal open={!!cancelling} onClose={() => setCancelling(undefined)} title="取消随访" width={480}
       footer={<><Button onClick={() => setCancelling(undefined)}>返回</Button><Button variant="danger" onClick={cancel}>确认取消</Button></>}>
@@ -141,7 +104,6 @@ export function FollowUpsPage() {
   </>;
 }
 
-const FOLLOW_TYPE: Record<FollowUp['type'], string> = { PERIODONTAL: '牙周复查', VISIT: '复诊', REPORT: '报告沟通', MATERIAL: '资料补充', POST_OP: '术后回访' };
 function Stat({ label, value, danger, success }: { label: string; value: number; danger?: boolean; success?: boolean }) {
   return <div className="metric" style={{ padding: '11px 14px' }}><div className="metric-label">{label}</div><div className={`metric-value ${danger && value ? 'text-red' : success ? 'text-green' : ''}`} style={{ fontSize: 21 }}>{value}<small>项</small></div></div>;
 }

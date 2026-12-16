@@ -33,10 +33,12 @@ export function RoutineOperationsPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const today = todayLocal();
-  const [tab, setTab] = useState<Tab>('workbench');
+  const initialTab = searchParams.get('tab');
+  const initialStatus = searchParams.get('status');
+  const [tab, setTab] = useState<Tab>(initialTab === 'training' || initialTab === 'reports' || initialTab === 'templates' ? initialTab : 'workbench');
   const [frequency, setFrequency] = useState<'ALL' | RoutineFrequency>('ALL');
   const [category, setCategory] = useState<'ALL' | RoutineCategory>('ALL');
-  const [status, setStatus] = useState<StatusFilter>(() => searchParams.get('status') === 'OVERDUE' ? 'OVERDUE' : 'ACTION');
+  const [status, setStatus] = useState<StatusFilter>(initialStatus === 'OVERDUE' || initialStatus === 'DUE_SOON' || initialStatus === 'DONE' || initialStatus === 'ALL' ? initialStatus : 'ACTION');
   const [assignee, setAssignee] = useState('ALL');
   const [selectedTask, setSelectedTask] = useState<RoutineTask>();
   const [autoOpenedTask, setAutoOpenedTask] = useState(false);
@@ -91,7 +93,6 @@ export function RoutineOperationsPage() {
     if (assignee !== 'ALL' && task.assigneeId !== assignee) return false;
     if (status === 'ACTION') return ['OVERDUE', 'DUE_SOON', 'PENDING'].includes(task.state);
     if (status === 'DONE') return ['DONE', 'SKIPPED'].includes(task.state);
-    if (status === 'DUE_SOON') return task.state === 'DUE_SOON' || (task.state === 'PENDING' && daysBetween(today, task.dueDate) <= 7);
     return task.state === status;
   }).sort((left, right) => {
     const rank = { OVERDUE: 0, DUE_SOON: 1, PENDING: 2, DONE: 3, SKIPPED: 4 } as Record<string, number>;

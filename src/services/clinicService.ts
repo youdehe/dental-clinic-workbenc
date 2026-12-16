@@ -1,8 +1,12 @@
 import { db, CLINIC_ID } from '@/data/db';
 import type { Clinic, User, UserRole } from '@/domain/types';
+import {
+  ALL_USER_ROLES, hasPermission, normalizePermissionOverrides, roleHasPermission,
+  type PermissionOverrides,
+} from '@/domain/permissions';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 
 export interface ClinicProfileInput {
   name: string;
@@ -27,8 +31,7 @@ function requireLength(value: string, label: string, max: number) {
 }
 
 export async function saveClinicProfile(input: ClinicProfileInput, actorId: string): Promise<Clinic> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可修改诊所信息。');
+  await requirePermission(actorId, 'action.clinicManage', '仅门诊管理员或被单独授权的员工可修改诊所信息。');
   const name = requireLength(input.name, '诊所全称', 80);
   const shortName = text(input.shortName);
   const phone = text(input.phone);
@@ -89,41 +92,78 @@ export interface StaffInput {
   role: UserRole;
   title: string;
   active: boolean;
+  /** 传空对象表示恢复角色默认；不传表示保留已有授权（用于仅启停员工）。 */
+  permissionOverrides?: PermissionOverrides;
+}
+
+function differingOverrides(role: UserRole, input: unknown): PermissionOverrides | undefined {
+  const normalized = normalizePermissionOverrides(input);
+  if (!normalized) return undefined;
+  const result: PermissionOverrides = {};
+  for (const [key, allowed] of Object.entries(normalized)) {
+    const permission = key as keyof PermissionOverrides;
+    if (typeof allowed === 'boolean' && allowed !== roleHasPermission(role, permission)) {
+      result[permission] = allowed;
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
 }
 
 const STAFF_COLORS = ['#2f6fed', '#13a89e', '#d9822b', '#6554c0', '#c44d6d', '#3b8c62'];
 
 export async function saveStaff(input: StaffInput, actorId: string): Promise<User> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可维护员工与角色。');
+  const actor = await requirePermission(actorId, 'action.staffManage', '当前员工没有维护员工档案的权限。');
   const name = requireLength(input.name, '员工姓名', 30);
   const title = requireLength(input.title, '岗位 / 职称', 60);
-  const roles: UserRole[] = ['ADMIN', 'DENTIST', 'ASSISTANT', 'RECEPTION', 'QUALITY'];
-  if (!roles.includes(input.role)) throw new BusinessError('STAFF_ROLE_INVALID', '请选择有效角色。');
+  if (!ALL_USER_ROLES.includes(input.role)) throw new BusinessError('STAFF_ROLE_INVALID', '请选择有效角色。');
+  if (actor.role !== 'ADMIN') {
+    if (!input.id) throw new BusinessError('FORBIDDEN', '被授权维护员工的非管理员不能新增员工或调整角色。');
+    if (input.permissionOverrides !== undefined) throw new BusinessError('FORBIDDEN', '仅门诊管理员可以分配员工权限。');
+  }
 
   return db.transaction('rw', [db.users, db.outbox, db.auditEvents], async () => {
     const before = input.id ? await db.users.get(input.id) : undefined;
     if (input.id && !before) throw new BusinessError('STAFF_NOT_FOUND', '员工记录不存在。');
+    if (actor.role !== 'ADMIN' && before && (before.role === 'ADMIN' || input.role === 'ADMIN' || before.role !== input.role)) {
+      throw new BusinessError('FORBIDDEN', '仅门诊管理员可以调整管理员账号或员工角色。');
+    }
     if (before?.id === actorId && !input.active) {
       throw new BusinessError('STAFF_SELF_DISABLE', '不能停用当前正在操作的管理员；请先切换到其他管理员。');
     }
     if (before?.role === 'ADMIN' && before.active && (input.role !== 'ADMIN' || !input.active)) {
-      const admins = await db.users.filter((user) => user.active && user.role === 'ADMIN').count();
-      if (admins <= 1) throw new BusinessError('LAST_ADMIN', '至少需要保留一名启用的门诊管理员。');
+      const otherAdmins = await db.users.filter((user) => user.id !== before.id && user.active && user.role === 'ADMIN').toArray();
+      if (!otherAdmins.some((user) => hasPermission(user, 'action.staffManage') && hasPermission(user, 'module.hrSettings'))) {
+        throw new BusinessError('LAST_ADMIN', '至少需要保留一名可进入人事管理并维护员工权限的启用管理员。');
+      }
     }
+    const nextOverrides = before && before.role !== input.role
+      ? undefined
+      : input.permissionOverrides !== undefined
+        ? differingOverrides(input.role, input.permissionOverrides)
+        : before?.permissionOverrides;
     const timestamp = nowIso();
     const saved: User = before ? {
       ...before,
       name, title, role: input.role, active: input.active,
+      permissionOverrides: nextOverrides,
       initials: name.slice(-1),
       updatedAt: timestamp,
       syncVersion: before.syncVersion + 1,
     } : {
       ...baseFields(),
       name, title, role: input.role, active: input.active,
+      permissionOverrides: differingOverrides(input.role, input.permissionOverrides),
       initials: name.slice(-1),
       color: STAFF_COLORS[(await db.users.count()) % STAFF_COLORS.length],
     };
+    if (saved.role === 'ADMIN' && saved.active
+      && (!hasPermission(saved, 'action.staffManage') || !hasPermission(saved, 'module.hrSettings'))) {
+      const otherAdmins = await db.users.filter((user) => user.id !== saved.id && user.active && user.role === 'ADMIN').toArray();
+      const canManageStaff = otherAdmins.some((user) => hasPermission(user, 'action.staffManage') && hasPermission(user, 'module.hrSettings'));
+      if (!canManageStaff) {
+        throw new BusinessError('LAST_ADMIN', '至少保留一名可进入人事管理并维护员工权限的启用管理员。');
+      }
+    }
     await db.users.put(saved);
     await queueUpsert('User', saved);
     await recordAudit({

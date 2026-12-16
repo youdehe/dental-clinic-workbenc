@@ -1,4 +1,5 @@
 import { db } from '@/data/db';
+import { requirePermission } from './repository';
 import { recordAudit } from './audit';
 
 export const INTEGRATION_SETTINGS_META_KEY = 'integration.settings.v1';
@@ -80,6 +81,7 @@ export async function saveProviderConfig(
   actorId: string,
   options: { clearSecret?: boolean } = {},
 ): Promise<IntegrationProviderConfig> {
+  await requirePermission(actorId, 'action.integrationManage', '当前员工无权保存第三方模块接口参数与密钥。');
   const error = validateProviderConfig(input);
   if (error) throw new Error(error);
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Camera, Download, Eye, FileText, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   DISINFECTION_ATTACHMENT_LABELS,
@@ -124,19 +125,19 @@ export function AttachmentList({ attachments, users, emptyText = '尚未上传�
       onPreview={() => setPreviewId(item.id)}
       onEdit={owner ? () => { setPreviewId(undefined); setEditing({ attachment: item, fromPreview: false }); } : undefined}
     />)}
-    {preview && <AttachmentPreview
+    {preview && createPortal(<AttachmentPreview
       attachment={preview}
       uploader={users?.find((user) => user.id === preview.uploadedById)?.name}
       onClose={() => setPreviewId(undefined)}
       onEdit={owner ? () => setEditing({ attachment: preview, fromPreview: true }) : undefined}
-    />}
-    {editing && owner && <AttachmentMetadataModal
+    />, document.body)}
+    {editing && owner && createPortal(<AttachmentMetadataModal
       attachment={editing.attachment}
       owner={owner}
       kinds={kinds}
       onClose={() => { const shouldPreview = editing.fromPreview; const original = editing.attachment; setEditing(undefined); if (shouldPreview) setPreviewId(original.id); }}
       onSaved={(updated) => saved(updated, editing.fromPreview)}
-    />}
+    />, document.body)}
   </div>;
 }
 
@@ -269,11 +270,11 @@ export function AppendAttachments({ onAppend, kinds, compact = false }: {
   };
   return <>
     <Button size="sm" variant={compact ? 'ghost' : 'secondary'} icon={<Plus size={13} />} onClick={() => setOpen(true)}>追加照片 / 凭证</Button>
-    {open && <Modal open onClose={() => !saving && setOpen(false)} title="追加消毒凭证" width={680}
+    {open && createPortal(<Modal open onClose={() => !saving && setOpen(false)} title="追加消毒凭证" width={680}
       footer={<><Button onClick={() => setOpen(false)} disabled={saving}>取消</Button><Button variant="primary" loading={saving} disabled={!files.length} onClick={() => void submit()}>保存凭证</Button></>}>
       <PendingAttachmentPicker value={files} onChange={setFiles} kinds={kinds} />
       <div className="cell-secondary">保存后仍可补充或修改每张照片的说明；已保存凭证不能在界面中直接删除，所有修改均记录操作人和时间。</div>
-    </Modal>}
+    </Modal>, document.body)}
   </>;
 }
 

@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { RecordTextField } from '@/domain/types';
 import {
-  applySuggestionText, getSuggestionQuery, getSuggestions,
+  applySuggestionText, getInlineGhost, getSuggestionQuery, getSuggestions, nextCompletionChunk,
   type ClinicalSpecialtyKey, type SuggestionCandidate, type SuggestionQuery,
 } from '@/services/clinicalSuggestionService';
 import {
@@ -28,22 +28,35 @@ interface SuggestingTextareaProps {
   enabled?: boolean;
 }
 
+const MIRROR_STYLE_KEYS = [
+  'boxSizing', 'width', 'height', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+  'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'letterSpacing', 'lineHeight',
+  'textTransform', 'wordSpacing', 'textIndent', 'whiteSpace', 'wordWrap', 'overflowWrap',
+  'tabSize', 'textAlign', 'direction',
+] as const;
+
 /**
- * 病历文本输入框：聚焦或输入时展示短语联想。
- * 使用中文输入法组词期间不拦截 Enter；↑↓ 选择，Enter/Tab 填入，Esc 仅关闭联想。
+ * 病历输入框：代码补全式行内虚影 + 候选下拉。
+ * Enter/Tab 接受虚影或选中候选；↑↓ 切换候选；Esc 关闭。中文组词期间不拦截按键。
  */
 export function SuggestingTextarea({
   field, value, onChange, index, specialties, className, placeholder,
   maxLength = 500, rows = 1, disabled, ariaLabel, id, enabled = true,
 }: SuggestingTextareaProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const { currentUser } = useSession();
   const actorId = currentUser?.id ?? '';
   const [learning, setLearning] = useState<SuggestionLearningMap>(() => getSuggestionLearning(actorId));
   const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [queryState, setQueryState] = useState<SuggestionQuery>({ query: '', replaceLength: 0, start: 0, end: 0 });
   const [dropUp, setDropUp] = useState(false);
+  const [ghostPos, setGhostPos] = useState<{ top: number; left: number; height: number } | null>(null);
+  /** 接受一个小段后保留原候选剩余文本，实现连续 Enter 逐段补全。 */
+  const continuationRef = useRef<{ content: string; remaining: string; source: SuggestionCandidate['source'] } | null>(null);
 
   useEffect(() => {
     const refreshLearning = () => setLearning(getSuggestionLearning(actorId));
@@ -56,12 +69,73 @@ export function SuggestingTextarea({
     field, query: queryState.query, specialties, limit: 8, learning, learningKey,
   }), [index, field, queryState.query, specialties, learning]);
 
+  const ghost = useMemo(() => {
+    if (!focused || !open) return null;
+    const continuation = continuationRef.current;
+    if (continuation?.remaining.trim()) {
+      const suffix = nextCompletionChunk(continuation.remaining.replace(/^\s+/, ''));
+      return {
+        candidate: { id: 'continuation', content: continuation.content, source: continuation.source },
+        suffix, remaining: continuation.remaining, matchedLength: 0, word: '',
+      };
+    }
+    // 光标不在末尾时不显示行内虚影，避免把后文错位。
+    if (queryState.end !== value.length) return null;
+    return getInlineGhost(suggestions, queryState.query, activeIndex);
+  }, [focused, open, queryState.end, queryState.query, suggestions, activeIndex, value.length]);
+
   const close = () => setOpen(false);
 
   const refresh = (nextValue: string, caret: number) => {
+    continuationRef.current = null;
     setQueryState(getSuggestionQuery(nextValue, caret));
     setActiveIndex(0);
   };
+
+  const updateGhostPosition = () => {
+    const textarea = textareaRef.current;
+    const mirror = mirrorRef.current;
+    if (!textarea || !mirror) return;
+    const style = window.getComputedStyle(textarea);
+    for (const key of MIRROR_STYLE_KEYS) {
+      (mirror.style as unknown as Record<string, string>)[key] = style[key];
+    }
+    // 镜像层与 textarea 外框重合，文字从 padding 内开始；坐标再减去边框与滚动。
+    mirror.style.top = '0';
+    mirror.style.left = '0';
+    mirror.style.right = 'auto';
+    mirror.style.bottom = 'auto';
+    mirror.style.whiteSpace = 'pre-wrap';
+    mirror.style.wordBreak = 'break-word';
+    mirror.style.overflow = 'hidden';
+    mirror.style.height = `${textarea.offsetHeight}px`;
+    const marker = mirror.querySelector<HTMLSpanElement>('[data-ghost-marker]');
+    if (!marker) { setGhostPos(null); return; }
+    const borderTop = Number.parseFloat(style.borderTopWidth) || 0;
+    const borderLeft = Number.parseFloat(style.borderLeftWidth) || 0;
+    setGhostPos({
+      top: marker.offsetTop - textarea.scrollTop + borderTop,
+      left: marker.offsetLeft - textarea.scrollLeft + borderLeft,
+      height: marker.offsetHeight || Number.parseFloat(style.lineHeight) || 20,
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (ghost) updateGhostPosition();
+    else setGhostPos(null);
+  }, [ghost, value, className]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!ghost) return;
+    const textarea = textareaRef.current;
+    const onScroll = () => updateGhostPosition();
+    textarea?.addEventListener('scroll', onScroll);
+    window.addEventListener('resize', onScroll);
+    return () => {
+      textarea?.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [ghost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openPanel = () => {
     const element = textareaRef.current;
@@ -72,54 +146,108 @@ export function SuggestingTextarea({
     setOpen(true);
   };
 
-  const accept = (candidate: SuggestionCandidate & { matchedLength?: number }) => {
+  const accept = (candidate: SuggestionCandidate & { matchedLength?: number }, contentOverride?: string) => {
     const element = textareaRef.current;
     if (!element) return;
     const selectionStart = element.selectionStart;
     const selectionEnd = element.selectionEnd;
+    const content = contentOverride ?? candidate.content;
+    const matchedLength = contentOverride !== undefined ? 0 : candidate.matchedLength ?? 0;
     const result = applySuggestionText(
-      value, selectionStart, selectionEnd, candidate.content,
-      selectionStart === selectionEnd ? candidate.matchedLength ?? 0 : 0,
+      value, selectionStart, selectionEnd, content,
+      selectionStart === selectionEnd ? matchedLength : 0,
     );
-    // 与原生 maxLength 保持一致，避免一键填入超出字段上限。
     const nextValue = result.value.slice(0, maxLength);
     const nextCaret = Math.min(result.caret, nextValue.length);
     onChange(nextValue);
+    // 整句采纳记录学习；连续接受同一候选的一个小句时，也按实际写入内容累计偏好。
     rememberSuggestionAccepted({ actorId, field, content: candidate.content, source: candidate.source });
     setOpen(false);
+    setFocused(true);
     requestAnimationFrame(() => {
       const node = textareaRef.current;
       if (!node) return;
       node.focus();
       node.setSelectionRange(nextCaret, nextCaret);
+      const query = getSuggestionQuery(nextValue, nextCaret);
+      setQueryState(query);
+      setOpen(true);
     });
   };
 
+  const acceptGhost = (preview = ghost) => {
+    if (!preview) return false;
+    const element = textareaRef.current;
+    if (!element) return false;
+    // 虚影只在光标位于末尾时出现，接受时保留用户已输入的前缀，只追加后缀小段。
+    const nextValue = `${value.slice(0, element.selectionStart)}${preview.suffix}${value.slice(element.selectionEnd)}`.slice(0, maxLength);
+    const nextCaret = Math.min(element.selectionStart + preview.suffix.length, nextValue.length);
+    const remainder = preview.remaining.slice(preview.suffix.length);
+    continuationRef.current = remainder.trim()
+      ? { content: preview.candidate.content, remaining: remainder, source: preview.candidate.source }
+      : null;
+    onChange(nextValue);
+    rememberSuggestionAccepted({ actorId, field, content: preview.candidate.content, source: preview.candidate.source });
+    setFocused(true);
+    requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(nextCaret, nextCaret);
+      setQueryState(getSuggestionQuery(nextValue, nextCaret));
+      setOpen(true);
+    });
+    return true;
+  };
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!open || !suggestions.length || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      setActiveIndex((before) => (before + 1) % suggestions.length);
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      setActiveIndex((before) => (before - 1 + suggestions.length) % suggestions.length);
-      return;
-    }
-    if (event.key === 'Escape') {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && open) {
       event.preventDefault();
       event.stopPropagation();
       close();
       return;
     }
-    // 空查询时 Enter 正常换行、Tab 正常切换字段；输入关键词后才接受联想。
-    if (event.key === 'Enter' || event.key === 'Tab') {
-      if (!queryState.query) return;
+    const continuation = continuationRef.current;
+    if (!open && !continuation) return;
+    if (event.key === 'ArrowDown') {
+      if (!suggestions.length) return;
       event.preventDefault();
-      accept(suggestions[Math.min(activeIndex, suggestions.length - 1)]);
+      setActiveIndex((before) => (before + 1) % suggestions.length);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      if (!suggestions.length) return;
+      event.preventDefault();
+      setActiveIndex((before) => (before - 1 + suggestions.length) % suggestions.length);
+      return;
+    }
+    if (event.key === 'Tab') {
+      if (ghost) {
+        event.preventDefault();
+        acceptGhost();
+      }
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      // 连续补全优先于换行：只要还有上一候选的余文，Enter 就继续追加下一小段。
+      if (ghost || continuation?.remaining) {
+        event.preventDefault();
+        if (!acceptGhost() && continuation?.remaining) {
+          const suffix = nextCompletionChunk(continuation.remaining.replace(/^\s+/, ''));
+          acceptGhost({
+            candidate: { id: 'continuation', content: continuation.content, source: continuation.source },
+            suffix, remaining: continuation.remaining, matchedLength: 0, word: '',
+          });
+        }
+      } else if (queryState.query && suggestions.length) {
+        event.preventDefault();
+        accept(suggestions[Math.min(activeIndex, suggestions.length - 1)]);
+      }
     }
   };
+
+  const ghostSuffix = ghost?.suffix ?? '';
 
   return <div className={`suggest-textarea-shell${dropUp ? ' drop-up' : ''}`}>
     <textarea
@@ -135,7 +263,8 @@ export function SuggestingTextarea({
       aria-autocomplete="list"
       aria-expanded={open && suggestions.length > 0}
       placeholder={placeholder}
-      onFocus={openPanel}
+      onFocus={(event) => { setFocused(true); openPanel(); }}
+      onBlur={() => { setFocused(false); window.setTimeout(close, 120); }}
       onClick={(event) => refresh(event.currentTarget.value, event.currentTarget.selectionStart)}
       onKeyUp={(event) => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
@@ -148,12 +277,22 @@ export function SuggestingTextarea({
         if (enabled) setOpen(true);
       }}
       onKeyDown={onKeyDown}
-      onBlur={() => window.setTimeout(close, 120)}
     />
+
+    {/* 隐藏镜像层用于计算光标坐标，文字本身不可见，避免出现双重文本。 */}
+    <div ref={mirrorRef} className="record-ghost-mirror" aria-hidden="true">
+      {value}
+      {ghost && <span data-ghost-marker className="record-ghost-text">{ghostSuffix}</span>}
+    </div>
+    {ghost && ghostPos && <span
+      className="record-inline-ghost"
+      style={{ top: ghostPos.top, left: ghostPos.left, lineHeight: `${ghostPos.height}px` }}
+    >{ghostSuffix}<kbd>Tab</kbd></span>}
+
     {open && suggestions.length > 0 && <div className="record-suggest-panel" role="listbox" aria-label="病历常用短语">
       <div className="record-suggest-head">
         <span><Sparkles size={11} />{queryState.query ? '匹配短语' : '常用短语'}</span>
-        <span>↑↓ 选择 · Enter 填入</span>
+        <span>↑↓ 切换 · Enter/Tab 补全 · Esc 关闭</span>
       </div>
       <div className="record-suggest-list">
         {suggestions.map((item, index) => <button

@@ -18,7 +18,8 @@ import {
 } from '@/domain/disinfection';
 import { storeDisinfectionAttachments, type PendingDisinfectionAttachment } from './disinfectionAttachmentService';
 import { createId, dateKeyLocal, nowIso, todayLocal } from './id';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
+import { hasPermission } from '@/domain/permissions';
 import { recordAudit } from './audit';
 import { recallAvailablePacksForCycle, syncPacksAfterRelease } from './disinfectionPackService';
 
@@ -191,8 +192,7 @@ export async function nextDisinfectionNumber<T>(prefix: string, table: { toArray
 }
 
 export async function saveDevice(input: DeviceInput, actorId: string): Promise<DisinfectionDevice> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可维护消毒设备档案；其他人员可登记批次和监测。');
+  await requirePermission(actorId, 'action.disinfectionDeviceManage', '仅门诊管理员或被单独授权的员工可维护消毒设备档案；其他人员可登记批次和监测。');
   const name = input.name.trim();
   const code = input.code.trim();
   if (!name) throw new BusinessError('NAME_REQUIRED', '请填写设备名称。');
@@ -220,8 +220,7 @@ export async function saveDevice(input: DeviceInput, actorId: string): Promise<D
 }
 
 export async function setDeviceActive(id: string, active: boolean, actorId: string): Promise<void> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅管理员可停用或启用消毒设备。');
+  await requirePermission(actorId, 'action.disinfectionDeviceManage', '当前员工无权停用或启用消毒设备。');
   const before = await db.disinfectionDevices.get(id);
   if (!before) throw new BusinessError('DEVICE_NOT_FOUND', '设备不存在。');
   const updated = { ...before, active, updatedAt: nowIso(), syncVersion: before.syncVersion + 1 };
@@ -245,12 +244,12 @@ export async function saveCycle(input: CycleInput, actorId: string): Promise<Dis
   if (input.id) {
     const before = await db.disinfectionCycles.get(input.id);
     if (!before) throw new BusinessError('CYCLE_NOT_FOUND', '批次记录不存在。');
-    if (before.releaseStatus === 'RELEASED' && actor.role !== 'ADMIN') {
-      throw new BusinessError('FORBIDDEN', '已放行批次仅管理员可更正；如需召回，请登记异常监测并隔离。');
+    if (before.releaseStatus === 'RELEASED') {
+      await requirePermission(actorId, 'action.disinfectionCorrectReleased', '已放行批次仅被授权复查更正的员工可修改；如需召回，请登记异常监测并隔离。');
     }
     const newAttachments = await storeDisinfectionAttachments(input.attachments, actor.id);
     const hadException = before.result === 'FAIL' || !!before.exceptionOpen || !!before.quarantineReason;
-    const closingException = actor.role === 'ADMIN' && hadException && !!before.actionNote?.trim() && !!before.handledAt
+    const closingException = hasPermission(actor, 'action.disinfectionCorrectReleased') && hadException && !!before.actionNote?.trim() && !!before.handledAt
       && input.result === 'PASS' && input.physicalResult !== 'FAIL' && input.chemicalResult !== 'FAIL';
     const updated: DisinfectionCycle = {
       ...before,
@@ -329,8 +328,7 @@ export async function handleCycleException(id: string, actionNote: string, actor
 }
 
 export async function releaseCycle(id: string, releaseNote: string, actorId: string, attachments?: PendingDisinfectionAttachment[]): Promise<void> {
-  const actor = await requireActor(actorId);
-  if (!['ADMIN', 'DENTIST', 'QUALITY'].includes(actor.role)) throw new BusinessError('FORBIDDEN', '仅管理员、医生或授权质控人员可复查并放行批次。');
+  const actor = await requirePermission(actorId, 'action.disinfectionRelease', '当前员工没有复查并放行消毒批次的权限。');
   if (!releaseNote.trim()) throw new BusinessError('RELEASE_NOTE_REQUIRED', '放行必须填写核对依据或备注。');
   const before = await db.disinfectionCycles.get(id);
   if (!before) throw new BusinessError('CYCLE_NOT_FOUND', '批次不存在。');

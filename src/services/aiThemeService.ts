@@ -5,6 +5,7 @@ import {
 } from '@/domain/aiTheme';
 import { createId, nowIso } from './id';
 import { recordAudit } from './audit';
+import { hasPermission } from '@/domain/permissions';
 
 export const AI_THEME_SETTINGS_META_KEY = 'ai.theme.settings.v1';
 const HISTORY_LIMIT = 10;
@@ -131,8 +132,8 @@ async function writeSettings(settings: AiThemeSettings): Promise<void> {
 
 async function requireAdmin(actorId: string): Promise<User> {
   const actor = await db.users.get(actorId);
-  if (!actor || !actor.active || actor.role !== 'ADMIN') {
-    throw new Error('AI 配置与工作台主题发布仅对最高管理员开放。');
+  if (!actor || !actor.active || !hasPermission(actor, 'action.aiAdmin')) {
+    throw new Error('AI 配置与工作台主题发布仅对最高管理员或被单独授权的员工开放。');
   }
   return actor;
 }

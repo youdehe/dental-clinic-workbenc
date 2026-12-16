@@ -285,7 +285,8 @@ export function CycleDetailModal({ cycle, devices, users, onClose, onChanged, on
   onChanged: () => void;
   onGoPacks?: () => void;
 }) {
-  const { currentUser } = useSession();
+  const { currentUser, can } = useSession();
+  const canRelease = can('action.disinfectionRelease');
   const { toast } = useToast();
   const [actionNote, setActionNote] = useState('');
   const [releaseNote, setReleaseNote] = useState('');
@@ -346,7 +347,7 @@ export function CycleDetailModal({ cycle, devices, users, onClose, onChanged, on
       <Button size="sm" variant="secondary" loading={busy} disabled={!actionNote.trim()} onClick={() => void run(() => handleCycleException(cycle.id, actionNote, currentUser!.id, actionFiles), '处理措施已留痕，批次仍保持隔离')}>保存处理措施</Button>
     </section>}
 
-    {cycle.result === 'PASS' && !cycle.exceptionOpen && !cycle.quarantineReason && cycle.releaseStatus !== 'RELEASED' && <section className="disinfection-flow-section">
+    {canRelease && cycle.result === 'PASS' && !cycle.exceptionOpen && !cycle.quarantineReason && cycle.releaseStatus !== 'RELEASED' && <section className="disinfection-flow-section">
       <h3>复查并放行</h3>
       <Notice tone="blue">放行前请核对设备打印记录、物理 / 化学监测及关联监测结果。异常批次还须先完成处理和复查。</Notice>
       <textarea className="textarea" rows={2} value={releaseNote} onChange={(e) => setReleaseNote(e.target.value)} placeholder="放行依据、核对人或复查说明" />

@@ -39,3 +39,14 @@ export function labOrderDisplayName(order: LabOrder): string {
 export function labOrderItemTeeth(item: Pick<LabOrderItem, 'toothCodes' | 'toothRange'>): string {
   return [item.toothCodes, item.toothRange].filter(Boolean).join('；');
 }
+
+/** 可摘局部义齿、全口义齿、支架等名称里没有“活动修复”分类时也能识别。 */
+const REMOVABLE_NAME_PATTERN = /活动|义齿|可摘|全口|局部|支架|基托|排牙|蜡型/;
+
+/** 活动修复需要在口内试戴、并可能返厂返工；固定修复到店即可粘接完成。 */
+export function isRemovableLabOrder(order: Pick<LabOrder, 'category' | 'itemName' | 'items'>): boolean {
+  if ((order.category ?? '').includes('活动')) return true;
+  if ((order.items ?? []).some((item) => (item.category ?? '').includes('活动'))) return true;
+  return [order.itemName, ...(order.items ?? []).map((item) => item.itemName)]
+    .some((name) => !!name && REMOVABLE_NAME_PATTERN.test(name));
+}

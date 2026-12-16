@@ -1,16 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpFromLine, Boxes, CalendarClock,
-  CheckCircle2, ClipboardCheck, Layers, PackageOpen, Pencil, Plus, ScanLine, Search, ShieldAlert,
-  Trash2, Warehouse,
+  CheckCircle2, ClipboardCheck, ImagePlus, Layers, PackageOpen, Pencil, Plus, RefreshCw, ScanLine, Search, ShieldAlert,
+  Trash2, Warehouse, X,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type {
   InventoryBatch, InventoryCategory, InventoryItem, InventoryMovement, InventoryMovementType,
 } from '@/domain/types';
 import type { ScanLookupResult } from '@/services/inventoryService';
+import {
+  confirmInventoryPhotoDrafts, matchPhotoDraftCandidates, MAX_PHOTO_COUNT,
+  recognizeInventoryPhotos, type InventoryPhotoDraft, type InventoryPhotoDraftFields,
+  type InventoryPhotoProgress,
+} from '@/services/inventoryRecognitionService';
 import { useSession } from '@/services/session';
 import { formatDate } from '@/services/id';
 import {
@@ -157,6 +162,17 @@ export default function InventoryPage() {
   const [scanSearching, setScanSearching] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanSaving, setScanSaving] = useState(false);
+  const [scanTab, setScanTab] = useState<'code' | 'photo'>('code');
+  const [photoDrafts, setPhotoDrafts] = useState<InventoryPhotoDraft[]>([]);
+  const [photoRecognizing, setPhotoRecognizing] = useState(false);
+  const [photoProgress, setPhotoProgress] = useState<InventoryPhotoProgress | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoConfirming, setPhotoConfirming] = useState(false);
+  const [photoMatchFor, setPhotoMatchFor] = useState<string | null>(null);
+  const [photoMatchKeyword, setPhotoMatchKeyword] = useState('');
+  const [photoMatchResults, setPhotoMatchResults] = useState<ScanLookupResult[]>([]);
+  const [photoMatching, setPhotoMatching] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const items = useLiveQuery(async () => db.inventoryItems.toArray(), []) ?? [];
   const movements = useLiveQuery(async () => db.inventoryMovements.orderBy('occurredAt').reverse().toArray(), []) ?? [];
@@ -454,6 +470,15 @@ export default function InventoryPage() {
     setScanCandidates([]);
     setScanError(null);
     setScanSearching(false);
+    setScanTab('code');
+    setPhotoDrafts([]);
+    setPhotoRecognizing(false);
+    setPhotoProgress(null);
+    setPhotoError(null);
+    setPhotoConfirming(false);
+    setPhotoMatchFor(null);
+    setPhotoMatchKeyword('');
+    setPhotoMatchResults([]);
     setScanOpen(true);
   }
 
@@ -597,8 +622,124 @@ export default function InventoryPage() {
     }
   }
 
-  const expiryCell = (item: InventoryItem) => {
-    const summary = summaryByItem.get(item.id);
+  function updatePhotoDraft(id: string, patch: Partial<InventoryPhotoDraft>) {
+    setPhotoDrafts((list) => list.map((draft) => draft.id === id ? { ...draft, ...patch, error: undefined } : draft));
+  }
+
+  function updatePhotoField(id: string, key: keyof InventoryPhotoDraftFields, value: string) {
+    setPhotoDrafts((list) => list.map((draft) => draft.id === id ? { ...draft, [key]: value } as InventoryPhotoDraft : draft));
+  }
+
+  function unlinkPhotoDraft(id: string) {
+    updatePhotoDraft(id, {
+      itemId: undefined, materialId: undefined, matchSource: 'NONE', matchedLabel: undefined, currentStock: undefined,
+    });
+    setPhotoMatchFor(null);
+  }
+
+  async function handlePhotoFiles(files: FileList | null) {
+    if (!files?.length || !currentUser) return;
+    const images = Array.from(files).filter((file) => file.type.startsWith('image/'));
+    if (!images.length) {
+      setPhotoError('请选择图片文件（JPG、PNG、WebP 或 HEIC）。');
+      return;
+    }
+    if (images.length > MAX_PHOTO_COUNT) {
+      setPhotoError(`一次最多识别 ${MAX_PHOTO_COUNT} 张照片，已取前 ${MAX_PHOTO_COUNT} 张。`);
+    }
+    setPhotoRecognizing(true);
+    setPhotoError(null);
+    setPhotoProgress(null);
+    try {
+      const drafts = await recognizeInventoryPhotos(images.slice(0, MAX_PHOTO_COUNT), currentUser.id, setPhotoProgress);
+      setPhotoDrafts((list) => [...list, ...drafts].slice(0, 50));
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : '照片识别失败，请稍后再试。');
+    } finally {
+      setPhotoRecognizing(false);
+      setPhotoProgress(null);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
+  }
+
+  async function searchPhotoMatch(draft: InventoryPhotoDraft) {
+    const keyword = photoMatchKeyword.trim() || draft.name.trim();
+    if (!keyword) {
+      setPhotoError('请先填写材料名称，或输入关键词搜索库房材料。');
+      return;
+    }
+    setPhotoMatching(true);
+    try {
+      setPhotoMatchResults(await matchPhotoDraftCandidates(keyword));
+    } finally {
+      setPhotoMatching(false);
+    }
+  }
+
+  function applyPhotoMatch(draftId: string, match: ScanLookupResult) {
+    const item = match.item;
+    const material = match.material;
+    setPhotoDrafts((list) => list.map((draft) => {
+      if (draft.id !== draftId) return draft;
+      return {
+        ...draft,
+        itemId: item?.id,
+        materialId: material?.id,
+        matchSource: item ? 'INVENTORY' : 'MATERIAL',
+        matchedLabel: item
+          ? `${item.name}${item.specification ? ` · ${item.specification}` : ''}`
+          : material?.name,
+        currentStock: item?.stock,
+        trackBatch: item?.trackBatch ?? material?.category === 'MEDICINE',
+        name: draft.name || item?.name || material?.name || '',
+        specification: draft.specification || item?.specification || material?.specification || '',
+        unit: draft.unit || item?.unit || material?.unit || '',
+        brand: draft.brand || item?.brand || material?.brand || '',
+        manufacturer: draft.manufacturer || item?.manufacturer || material?.manufacturer || '',
+        approvalNo: draft.approvalNo || item?.approvalNo || material?.approvalNo || '',
+        barcode: draft.barcode || item?.barcode || material?.barcode || '',
+        category: item?.category ?? material?.category ?? draft.category,
+        error: undefined,
+      };
+    }));
+    setPhotoMatchFor(null);
+    setPhotoMatchResults([]);
+    setPhotoMatchKeyword('');
+  }
+
+  async function submitPhotoInbound() {
+    if (!currentUser) return;
+    const selected = photoDrafts.filter((draft) => draft.selected);
+    if (!selected.length) {
+      setPhotoError('请至少勾选一项要入库的材料。');
+      return;
+    }
+    setPhotoConfirming(true);
+    setPhotoError(null);
+    try {
+      const result = await confirmInventoryPhotoDrafts(photoDrafts, currentUser.id);
+      const failedIds = new Set(result.failures.map((failure) => failure.draftId));
+      setPhotoDrafts((list) => list
+        .filter((draft) => !draft.selected || failedIds.has(draft.id))
+        .map((draft) => {
+          if (!failedIds.has(draft.id)) return draft;
+          const failure = result.failures.find((entry) => entry.draftId === draft.id);
+          return { ...draft, selected: false, error: failure?.message ?? '入库失败' };
+        }));
+      if (result.succeeded) toast(`照片识别入库完成：${result.succeeded} 项已写入库存`);
+      if (result.failures.length) {
+        setPhotoError(`${result.failures.length} 项未入库，请按提示修改后重新确认。`);
+      } else {
+        setScanOpen(false);
+      }
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : '照片入库失败');
+    } finally {
+      setPhotoConfirming(false);
+    }
+  }
+
+  const expiryCell = (item: InventoryItem) => {    const summary = summaryByItem.get(item.id);
     if (!summary?.nearest) return <span className="cell-secondary">未登记</span>;
     const days = daysToExpiry(summary.nearest);
     const tone = days === undefined ? 'gray' : days < 0 ? 'red' : days <= (item.expiryWarnDays || DEFAULT_EXPIRY_WARN_DAYS) ? 'orange' : 'green';
@@ -1145,13 +1286,34 @@ export default function InventoryPage() {
         onClose={() => !scanSaving && setScanOpen(false)}
         title="扫码入库"
         width={820}
-        description="扫描商品条码，或输入名称、规格、厂家、物资编号查找。优先调取「库房材料」基础资料；目录只提供档案信息，不代表现有库存。"
-        footer={<>
+        description="扫码或输入名称快速入库；也可以上传多张照片识别后逐项确认。优先调取「库房材料」基础资料；目录只提供档案信息，不代表现有库存。"
+        footer={scanTab === 'code' ? <>
           <span className="inventory-scan-footer-hint">确认后写入入库流水并更新库存，基础档案不会重复增加库存。</span>
           <Button onClick={() => setScanOpen(false)} disabled={scanSaving}>取消</Button>
           <Button variant="primary" loading={scanSaving} disabled={!scanMatch} onClick={() => void submitScanInbound()}>确认入库</Button>
+        </> : <>
+          <span className="inventory-scan-footer-hint">识别结果仅为待确认草稿；勾选并确认后才写入库存与流水。</span>
+          <Button onClick={() => setScanOpen(false)} disabled={photoConfirming}>取消</Button>
+          <Button
+            variant="primary"
+            loading={photoConfirming}
+            disabled={!photoDrafts.some((draft) => draft.selected)}
+            onClick={() => void submitPhotoInbound()}
+          >
+            确认入库（{photoDrafts.filter((draft) => draft.selected).length}）
+          </Button>
         </>}
       >
+        <div className="inventory-scan-mode" role="tablist" aria-label="入库方式">
+          <button type="button" role="tab" aria-selected={scanTab === 'code'} className={scanTab === 'code' ? 'active' : ''} onClick={() => setScanTab('code')}>
+            <ScanLine size={15} /> 扫码 / 搜索入库
+          </button>
+          <button type="button" role="tab" aria-selected={scanTab === 'photo'} className={scanTab === 'photo' ? 'active' : ''} onClick={() => setScanTab('photo')}>
+            <ImagePlus size={15} /> 照片识别入库{photoDrafts.length ? `（${photoDrafts.length}）` : ''}
+          </button>
+        </div>
+
+        {scanTab === 'code' && (<>
         <div className="inventory-scan-step-title">
           <span>1</span>
           <div><strong>识别材料</strong><small>扫码枪扫描后回车；无条码时可搜索并从候选列表选择。</small></div>
@@ -1335,6 +1497,182 @@ export default function InventoryPage() {
           <Notice tone="gray">
             请先从库房材料目录或库存档案中选择一项。若目录中没有该材料，请先到「库房材料」新增名称、规格和单位；目录条目不展示库存数量，也不会自动增加库存。
           </Notice>
+        )}
+        </>)}
+
+        {scanTab === 'photo' && (
+          <div className="inventory-photo-panel">
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="inventory-photo-input"
+              onChange={(event) => void handlePhotoFiles(event.target.files)}
+            />
+            <button type="button" className="inventory-photo-drop" disabled={photoRecognizing} onClick={() => photoInputRef.current?.click()}>
+              <ImagePlus size={22} />
+              <strong>{photoRecognizing ? '正在识别照片…' : '选择或追加多张照片'}</strong>
+              <small>包装盒、瓶身、随货单、送货单均可；一次最多 {MAX_PHOTO_COUNT} 张，单张不超过 15MB。</small>
+            </button>
+            {photoProgress && (
+              <div className="inventory-photo-progress">
+                <div><span style={{ width: `${photoProgress.percent}%` }} /></div>
+                <small>{photoProgress.percent}%</small>
+              </div>
+            )}
+            {photoError && <div className="inventory-scan-error"><Notice tone="red">{photoError}</Notice></div>}
+            {!photoDrafts.length && !photoRecognizing && (
+              <Notice tone="gray">
+                识别后会先生成待确认清单，可修改名称、规格、数量、批号和有效期；只有确认后才写入库存。你修正过的信息会记住，下次同类材料自动套用。照片只用于本次识别，不会保存到库存。
+              </Notice>
+            )}
+            <div className="inventory-photo-list">
+              {photoDrafts.map((draft) => {
+                const matchText = draft.matchSource === 'INVENTORY'
+                  ? `已关联库存物资${draft.matchedLabel ? `：${draft.matchedLabel}` : ''}`
+                  : draft.matchSource === 'MATERIAL'
+                    ? `已匹配库房材料${draft.matchedLabel ? `：${draft.matchedLabel}` : ''}`
+                    : '未匹配库房材料，确认后按新物资建档';
+                return (
+                  <article key={draft.id} className={`inventory-photo-card${draft.selected ? ' is-selected' : ''}${draft.error ? ' has-error' : ''}`}>
+                    <header className="inventory-photo-card-head">
+                      <label className="inventory-photo-check">
+                        <input type="checkbox" checked={draft.selected} onChange={(event) => updatePhotoDraft(draft.id, { selected: event.target.checked })} />
+                        <img src={draft.thumbnail} alt="" />
+                      </label>
+                      <div className="inventory-photo-card-title">
+                        <strong>{draft.name || '未识别到材料名称'}</strong>
+                        <div className="inventory-photo-badges">
+                          <Badge tone={draft.recognizedBy === 'VISION' ? 'blue' : 'gray'}>{draft.recognizedBy === 'VISION' ? '视觉模型' : '本地 OCR'}</Badge>
+                          <Badge tone={draft.confidence >= 90 ? 'green' : draft.confidence >= 70 ? 'orange' : 'red'}>置信度 {draft.confidence}%</Badge>
+                          <Badge tone={draft.matchSource === 'INVENTORY' ? 'green' : draft.matchSource === 'MATERIAL' ? 'blue' : 'orange'}>{matchText}</Badge>
+                          {draft.appliedRule && <Badge tone="blue">已套用历史修正</Badge>}
+                          {draft.trackBatch && <Badge tone="gray">按批号管理</Badge>}
+                        </div>
+                        <small>{draft.fileName}{draft.currentStock !== undefined ? ` · 当前库存 ${draft.currentStock} ${draft.unit}` : ''}</small>
+                      </div>
+                      <button type="button" className="inventory-photo-remove" aria-label="移除该项" onClick={() => setPhotoDrafts((list) => list.filter((entry) => entry.id !== draft.id))}>
+                        <X size={15} />
+                      </button>
+                    </header>
+
+                    {draft.error && <Notice tone="red">{draft.error}</Notice>}
+                    {draft.warnings.length > 0 && (
+                      <div className="inventory-photo-warnings">
+                        {draft.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+                      </div>
+                    )}
+
+                    <div className="form-grid form-grid-2 inventory-photo-fields">
+                      <Field label="材料名称" required className="form-span-2">
+                        <input className="input" value={draft.name} onChange={(event) => updatePhotoField(draft.id, 'name', event.target.value)} />
+                      </Field>
+                      <Field label="分类">
+                        <select className="select" value={draft.category} onChange={(event) => updatePhotoDraft(draft.id, { category: event.target.value as InventoryCategory })}>
+                          {CATEGORIES.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+                        </select>
+                      </Field>
+                      <Field label="规格 / 型号">
+                        <input className="input" value={draft.specification} onChange={(event) => updatePhotoField(draft.id, 'specification', event.target.value)} />
+                      </Field>
+                      <Field label="单位" required>
+                        <input className="input" value={draft.unit} onChange={(event) => updatePhotoField(draft.id, 'unit', event.target.value)} />
+                      </Field>
+                      <Field label="入库数量" required>
+                        <input className="input" type="number" min="0.001" step="0.001" value={draft.quantity} onChange={(event) => updatePhotoField(draft.id, 'quantity', event.target.value)} />
+                      </Field>
+                      <Field label={`批号${draft.trackBatch ? '' : '（可选）'}`} required={draft.trackBatch}>
+                        <input className="input" value={draft.batchNo} onChange={(event) => updatePhotoField(draft.id, 'batchNo', event.target.value)} />
+                      </Field>
+                      <Field label="有效期" required={draft.trackBatch}>
+                        <DateTimePicker className="input" trigger="input" value={draft.expiryDate} onChange={(next) => updatePhotoField(draft.id, 'expiryDate', next)} />
+                      </Field>
+                      <Field label="生产日期">
+                        <DateTimePicker className="input" trigger="input" value={draft.producedAt} onChange={(next) => updatePhotoField(draft.id, 'producedAt', next)} />
+                      </Field>
+                      <Field label="商品条码 / UDI-DI">
+                        <input className="input" value={draft.barcode} onChange={(event) => updatePhotoField(draft.id, 'barcode', event.target.value)} />
+                      </Field>
+                      <Field label="品牌">
+                        <input className="input" value={draft.brand} onChange={(event) => updatePhotoField(draft.id, 'brand', event.target.value)} />
+                      </Field>
+                      <Field label="生产企业">
+                        <input className="input" value={draft.manufacturer} onChange={(event) => updatePhotoField(draft.id, 'manufacturer', event.target.value)} />
+                      </Field>
+                      <Field label="注册证 / 备案编号">
+                        <input className="input" value={draft.approvalNo} onChange={(event) => updatePhotoField(draft.id, 'approvalNo', event.target.value)} />
+                      </Field>
+                      <Field label="采购单价（元 / 基本单位）" hint="未知可留空，不按 0 元计成本。">
+                        <input className="input" type="number" min="0" step="0.0001" value={draft.unitCost} onChange={(event) => updatePhotoField(draft.id, 'unitCost', event.target.value)} />
+                      </Field>
+                      <Field label="供货者">
+                        <input className="input" value={draft.supplier} onChange={(event) => updatePhotoField(draft.id, 'supplier', event.target.value)} />
+                      </Field>
+                    </div>
+
+                    <div className="inventory-photo-match-row">
+                      <span>{matchText}</span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<RefreshCw size={13} />}
+                        onClick={() => {
+                          setPhotoMatchFor(photoMatchFor === draft.id ? null : draft.id);
+                          setPhotoMatchKeyword(draft.name);
+                          setPhotoMatchResults([]);
+                        }}
+                      >
+                        重新匹配
+                      </Button>
+                    </div>
+
+                    {photoMatchFor === draft.id && (
+                      <div className="inventory-photo-match-panel">
+                        <div className="inventory-scan-search">
+                          <Search size={17} />
+                          <input
+                            className="input"
+                            value={photoMatchKeyword}
+                            onChange={(event) => setPhotoMatchKeyword(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                event.preventDefault();
+                                void searchPhotoMatch(draft);
+                              }
+                            }}
+                            placeholder="输入材料名称、品牌或条码"
+                          />
+                          <Button size="sm" loading={photoMatching} onClick={() => void searchPhotoMatch(draft)}>搜索</Button>
+                        </div>
+                        {photoMatchResults.length > 0 && (
+                          <div className="inventory-photo-match-results">
+                            {photoMatchResults.map((candidate, index) => (
+                              <button type="button" key={`${candidate.item?.id ?? candidate.material?.id ?? index}`} onClick={() => applyPhotoMatch(draft.id, candidate)}>
+                                <strong>{candidate.item?.name ?? candidate.material?.name}</strong>
+                                <span>{
+                                  [
+                                    candidate.item?.specification ?? candidate.material?.specification,
+                                    candidate.item ? `库存 ${candidate.item.stock} ${candidate.item.unit}` : '仅材料目录',
+                                  ].filter(Boolean).join(' · ')
+                                }</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <button type="button" className="inventory-photo-unlink" onClick={() => unlinkPhotoDraft(draft.id)}>不关联，按新物资建档</button>
+                      </div>
+                    )}
+
+                    <details className="inventory-photo-raw">
+                      <summary>查看原始识别文字</summary>
+                      <pre>{draft.rawText || '视觉模型未返回原始文字。'}</pre>
+                    </details>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
         )}
       </Modal>
     </div>

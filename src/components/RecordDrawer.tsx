@@ -20,7 +20,7 @@ import { buildSuggestionIndex, detectSpecialties } from '@/services/clinicalSugg
 import { appendRecordSuggestion, recordContentSignature } from '@/services/recordQualityService';
 import { SuggestingTextarea } from './SuggestingTextarea';
 import { RecordQualityModal } from './RecordQualityModal';
-import { getAssetObjectUrl, importClinicalAsset } from '@/services/assetService';
+import { getAssetObjectUrl, importClinicalAsset, linkAssetToRecordField } from '@/services/assetService';
 import { useSession } from '@/services/session';
 import { Badge, Button, useToast } from '@/components/ui';
 import { DateTimePicker } from '@/components/DateTimePicker';
@@ -30,13 +30,17 @@ import { TOOTH_RANGES, ToothQuadrantChart, ToothQuadrantMap, toothRangeCodes } f
 import femaleAvatar from '@/assets/patient-female.png';
 import maleAvatar from '@/assets/patient-male.png';
 
-const EMPTY_VALUES: Record<RecordTextField, string> = {
-  chiefComplaint: '', presentIllness: '', pastHistory: '', allergies: '',
-  oralExam: '', auxiliaryExam: '', diagnosis: '',
-  treatmentPlan: '', treatment: '', orders: '', notes: '',
-};
-
 const FIELD_LIMIT = 500;
+
+/** 病历字段按行维护：默认一行，点「+」追加一行，保存时按行合并为文本。 */
+const toFieldLines = (text?: string): string[] => {
+  const lines = (text ?? '').split('\n');
+  return lines.length ? lines : [''];
+};
+const EMPTY_LINES = RECORD_FIELD_KEYS.reduce(
+  (acc, key) => ({ ...acc, [key]: [''] }),
+  {} as Record<RecordTextField, string[]>,
+);
 
 const TOOTH_PREFIX_RE = /^\s*([0-9]{2}[A-Za-z]*(?:\s*[、,，]\s*[0-9]{2}[A-Za-z]*)*)\s*[：:]\s*/;
 const TOOTH_FIELDS: RecordTextField[] = ['oralExam', 'auxiliaryExam', 'diagnosis', 'treatmentPlan', 'treatment'];
@@ -82,7 +86,7 @@ export function RecordDrawer({
   onSaved?: (encounter: Encounter) => void;
 }) {
   const navigate = useNavigate();
-  const { currentUser, users } = useSession();
+  const { currentUser, users, can } = useSession();
   const { toast } = useToast();
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
   const templates = useLiveQuery(() => db.recordTemplates.filter((item) => item.active).toArray(), [], []) ?? [];
@@ -112,7 +116,7 @@ export function RecordDrawer({
     [] as LabOrder[],
   );
 
-  const [values, setValues] = useState<Record<RecordTextField, string>>(EMPTY_VALUES);
+  const [fieldLines, setFieldLines] = useState<Record<RecordTextField, string[]>>(EMPTY_LINES);
   const [visitType, setVisitType] = useState<VisitType>('FOLLOW_UP');
   const [visitedAt, setVisitedAt] = useState('');
   const [dentistId, setDentistId] = useState('');
@@ -121,7 +125,8 @@ export function RecordDrawer({
   const [keyword, setKeyword] = useState('');
   const [openHistoryId, setOpenHistoryId] = useState('');
   const [previews, setPreviews] = useState<Array<{ id: string; url: string; name: string }>>([]);
-  const [toothPicker, setToothPicker] = useState<{ field: RecordTextField; x: number; y: number } | null>(null);
+  const [toothPicker, setToothPicker] = useState<{ field: RecordTextField; line: number; x: number; y: number } | null>(null);
+  /** 牙位按「字段#行」维护，保证多行输入的每一行都能独立选牙位。 */
   const [toothMap, setToothMap] = useState<Record<string, string[]>>({});
   /** 每颗牙选中的牙面（B/L/O/M/D），随牙位一起写进病历的牙位前缀。 */
   const [toothMarks, setToothMarks] = useState<Record<string, string[]>>({});
@@ -137,30 +142,59 @@ export function RecordDrawer({
   const [qualitySession, setQualitySession] = useState(0);
   const [reviewedSignature, setReviewedSignature] = useState('');
   const [uploading, setUploading] = useState(false);
+  /** 当前展开“关联已有影像”的辅助检查行号；null 表示全部收起。 */
+  const [auxPickerOpen, setAuxPickerOpen] = useState<number | null>(null);
+  const [auxUploadLine, setAuxUploadLine] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const auxFileRef = useRef<HTMLInputElement>(null);
 
   const fieldSettings = getRecordFieldSettings(clinic, visitType);
   const visibleFieldKeys = RECORD_FIELD_KEYS.filter((key) => fieldSettings.fields[key].visible);
   const dentists = users.filter((user) => ['DENTIST', 'ADMIN'].includes(user.role) && user.active);
   const nurses = users.filter((user) => user.role === 'ASSISTANT' && user.active);
   const doctorName = users.find((user) => user.id === dentistId)?.name ?? '';
-  const isAdmin = currentUser?.role === 'ADMIN';
+  const isAdmin = can('action.recordSettingsManage');
+
+  /** 汇总本次病历各牙位行已选牙位，新建加工单时自动带入。 */
+  const recordTeeth = useMemo(() => {
+    const set = new Set<string>();
+    TOOTH_FIELDS.forEach((field) => {
+      (fieldLines[field] ?? []).forEach((_, index) => {
+        (toothMap[`${field}#${index}`] ?? []).forEach((code) => set.add(code));
+      });
+    });
+    return [...set].sort((a, b) => Number(a) - Number(b));
+  }, [fieldLines, toothMap]);
+
+  /** 多行输入合并为病历文本：去掉空行，保证保存内容与该字段逐行对应。 */
+  const values = useMemo<Record<RecordTextField, string>>(
+    () => RECORD_FIELD_KEYS.reduce((acc, key) => {
+      acc[key] = (fieldLines[key] ?? [])
+        .map((line) => line.trimEnd())
+        .filter((line) => line.trim())
+        .join('\n');
+      return acc;
+    }, {} as Record<RecordTextField, string>),
+    [fieldLines],
+  );
 
   useEffect(() => {
     if (!open) return;
-    setValues({
-      chiefComplaint: encounter?.chiefComplaint ?? '',
-      presentIllness: encounter?.presentIllness ?? '',
-      pastHistory: encounter?.pastHistory ?? '',
-      allergies: encounter?.allergies ?? '',
-      oralExam: encounter?.oralExam ?? '',
-      auxiliaryExam: encounter?.auxiliaryExam ?? '',
-      diagnosis: encounter?.diagnosis ?? '',
-      treatmentPlan: encounter?.treatmentPlan ?? '',
-      treatment: encounter?.treatment ?? '',
-      orders: encounter?.orders ?? '',
-      notes: encounter?.notes ?? '',
+    setFieldLines({
+      chiefComplaint: toFieldLines(encounter?.chiefComplaint),
+      presentIllness: toFieldLines(encounter?.presentIllness),
+      pastHistory: toFieldLines(encounter?.pastHistory),
+      allergies: toFieldLines(encounter?.allergies),
+      oralExam: toFieldLines(encounter?.oralExam),
+      auxiliaryExam: toFieldLines(encounter?.auxiliaryExam),
+      diagnosis: toFieldLines(encounter?.diagnosis),
+      treatmentPlan: toFieldLines(encounter?.treatmentPlan),
+      treatment: toFieldLines(encounter?.treatment),
+      orders: toFieldLines(encounter?.orders),
+      notes: toFieldLines(encounter?.notes),
     });
+    setAuxPickerOpen(null);
+    setAuxUploadLine(0);
     setVisitType(encounter?.visitType ?? 'FOLLOW_UP');
     setVisitedAt(toInputDateTime(encounter?.scheduledAt));
     setDentistId(encounter?.dentistId ?? dentists[0]?.id ?? '');
@@ -169,14 +203,12 @@ export function RecordDrawer({
     setKeyword('');
     setOpenHistoryId('');
     setToothPicker(null);
-    setToothMap({
-      oralExam: splitTeeth(encounter?.oralExam),
-      auxiliaryExam: splitTeeth(encounter?.auxiliaryExam),
-      diagnosis: splitTeeth(encounter?.diagnosis),
-      treatmentPlan: splitTeeth(encounter?.treatmentPlan),
-      treatment: splitTeeth(encounter?.treatment),
-      chiefComplaint: [], presentIllness: [], pastHistory: [], allergies: [], orders: [], notes: [],
-    } as Record<string, string[]>);
+    setToothMap(TOOTH_FIELDS.reduce((acc, field) => {
+      toFieldLines(encounter?.[field]).forEach((line, index) => {
+        acc[`${field}#${index}`] = splitTeeth(line);
+      });
+      return acc;
+    }, {} as Record<string, string[]>));
     setToothMarks(TOOTH_FIELDS.reduce((acc, field) => ({ ...acc, ...splitToothMarks(encounter?.[field]) }), {} as Record<string, string[]>));
     setTemplateModal(false);
     setQualityOpen(false);
@@ -244,8 +276,42 @@ export function RecordDrawer({
 
   if (!open) return null;
 
-  const setField = (key: RecordTextField, value: string) => {
-    setValues((before) => ({ ...before, [key]: value }));
+  const setField = (key: RecordTextField, index: number, value: string) => {
+    setFieldLines((before) => {
+      const lines = [...(before[key] ?? [''])];
+      while (lines.length <= index) lines.push('');
+      lines[index] = value;
+      return { ...before, [key]: lines };
+    });
+  };
+
+  /** 字段右侧「+」：在字段内新增一行输入，不触发牙位选择。 */
+  const addFieldLine = (key: RecordTextField) => {
+    setFieldLines((before) => ({ ...before, [key]: [...(before[key] ?? ['']), ''] }));
+  };
+
+  const removeFieldLine = (key: RecordTextField, index: number) => {
+    const current = fieldLines[key] ?? [''];
+    if (current.length <= 1) return;
+    const lines = current.filter((_, lineIndex) => lineIndex !== index);
+    setFieldLines((before) => ({ ...before, [key]: lines.length ? lines : [''] }));
+    setToothMap((teethBefore) => {
+      const next: Record<string, string[]> = {};
+      lines.forEach((_, lineIndex) => {
+        const oldIndex = lineIndex >= index ? lineIndex + 1 : lineIndex;
+        next[`${key}#${lineIndex}`] = teethBefore[`${key}#${oldIndex}`] ?? [];
+      });
+      Object.entries(teethBefore).forEach(([mapKey, value]) => {
+        if (!mapKey.startsWith(`${key}#`)) next[mapKey] = value;
+      });
+      return next;
+    });
+    // 辅助检查行删除后：本行影像回到“已有影像”，后续行影像序号前移，避免关联错位。
+    if (key === 'auxiliaryExam' && currentUser) {
+      void reindexAuxiliaryAssets(index, currentUser.id);
+    }
+    setAuxPickerOpen((open) => (open === index ? null : open));
+    if (toothPicker?.field === key && toothPicker.line === index) setToothPicker(null);
   };
 
   const hasContent = RECORD_FIELD_KEYS.some((key) => values[key].trim());
@@ -256,46 +322,50 @@ export function RecordDrawer({
   const mergeText = (key: RecordTextField, content?: string) => {
     if (!content?.trim()) return false;
     const applied = applyTemplateText(content, { patientName: patient?.name, date: todayLocal(), dentistName: doctorName });
-    setValues((before) => ({
+    setFieldLines((before) => ({
       ...before,
-      [key]: before[key].trim() ? `${before[key].trimEnd()}\n${applied}` : applied,
+      [key]: [...(before[key] ?? ['']).filter((line) => line.trim()), ...applied.split('\n')],
     }));
     return true;
   };
 
-  const openToothPicker = (key: RecordTextField, target: HTMLButtonElement) => {
+  const openToothPicker = (key: RecordTextField, line: number, target: HTMLButtonElement) => {
     const rect = target.getBoundingClientRect();
-    setToothPicker((before) => before?.field === key ? null : {
+    setToothPicker((before) => before?.field === key && before.line === line ? null : {
       field: key,
+      line,
       x: Math.max(8, Math.min(rect.left, window.innerWidth - 500)),
       y: Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 340)),
     });
   };
 
-  const applyTeeth = (field: RecordTextField, teeth: string[]) => {
+  const applyTeeth = (field: RecordTextField, line: number, teeth: string[]) => {
     const sorted = [...new Set(teeth)].sort((a, b) => Number(a) - Number(b));
-    setToothMap((before) => ({ ...before, [field]: sorted }));
-    setValues((before) => {
-      const rest = (before[field] ?? '').replace(TOOTH_PREFIX_RE, '');
+    setToothMap((before) => ({ ...before, [`${field}#${line}`]: sorted }));
+    setFieldLines((before) => {
+      const lines = [...(before[field] ?? [''])];
+      const target = line < lines.length ? line : 0;
+      const rest = (lines[target] ?? '').replace(TOOTH_PREFIX_RE, '');
       const tokens = sorted.map((code) => `${code}${(toothMarks[code] ?? []).join('')}`);
       const prefix = tokens.length ? `${tokens.join('、')}：` : '';
-      return { ...before, [field]: `${prefix}${rest}` };
+      lines[target] = `${prefix}${rest}`;
+      return { ...before, [field]: lines };
     });
   };
 
   /** 点选牙位只更新牙位图，不写病历文本；写入发生在点「同步牙位」时。 */
-  const markTeeth = (field: RecordTextField, teeth: string[]) => {
+  const markTeeth = (field: RecordTextField, line: number, teeth: string[]) => {
     const sorted = [...new Set(teeth)].sort((a, b) => Number(a) - Number(b));
-    setToothMap((before) => ({ ...before, [field]: sorted }));
+    setToothMap((before) => ({ ...before, [`${field}#${line}`]: sorted }));
   };
 
-  /** 同步牙位：把当前选择的牙位一次性写入全部可带牙位的病历字段（口腔检查、辅助检查、诊断、治疗方案、处置）。 */
+  /** 同步牙位：把当前行的牙位一次性写入全部可带牙位的病历字段（口腔检查、辅助检查、诊断、治疗方案、处置）。 */
   const syncTeethAcrossFields = () => {
     if (!toothPicker) return;
-    const teeth = toothMap[toothPicker.field] ?? [];
+    const teeth = toothMap[`${toothPicker.field}#${toothPicker.line}`] ?? [];
     TOOTH_FIELDS
       .filter((field) => visibleFieldKeys.includes(field))
-      .forEach((field) => applyTeeth(field, teeth));
+      .forEach((field) => applyTeeth(field, toothPicker.line, teeth));
     setToothPicker(null);
   };
 
@@ -375,6 +445,68 @@ export function RecordDrawer({
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  /** 辅助检查影像按行关联：recordField 形如 auxiliaryExam#0，旧数据 auxiliaryExam 视为第 1 行。 */
+  const previewMap = new Map(previews.map((item) => [item.id, item]));
+  const previewOfAsset = (asset: ClinicalAsset) => previewMap.get(asset.id);
+  const auxFieldKey = (line: number) => `auxiliaryExam#${line}`;
+  const auxiliaryPreviewsByLine = (line: number) => assets
+    .filter((asset) => asset.recordField === auxFieldKey(line) || (line === 0 && asset.recordField === 'auxiliaryExam'))
+    .map(previewOfAsset)
+    .filter((item): item is { id: string; url: string; name: string } => !!item);
+  const otherPreviews = assets
+    .filter((asset) => !asset.recordField?.startsWith('auxiliaryExam'))
+    .map(previewOfAsset)
+    .filter((item): item is { id: string; url: string; name: string } => !!item);
+
+  const uploadAuxiliaryImages = async (files: FileList | null, line: number) => {
+    if (!files?.length || !currentUser || !encounter || !patient) return;
+    setUploading(true);
+    try {
+      let done = 0;
+      for (const file of Array.from(files)) {
+        await importClinicalAsset({
+          file, patientId: patient.id, encounterId: encounter.id,
+          category: 'INTRAORAL_PHOTO', examinedAt: todayLocal(), recordField: auxFieldKey(line),
+        }, currentUser.id);
+        done += 1;
+      }
+      toast(`已关联 ${done} 张影像到辅助检查第 ${line + 1} 行`);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '影像关联失败', 'error');
+    } finally {
+      setUploading(false);
+      if (auxFileRef.current) auxFileRef.current.value = '';
+    }
+  };
+
+  const toggleAuxiliaryImage = async (assetId: string, line: number, linked: boolean) => {
+    if (!currentUser) return;
+    try {
+      await linkAssetToRecordField(assetId, linked ? undefined : auxFieldKey(line), currentUser.id);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '影像关联失败', 'error');
+    }
+  };
+
+  /** 删除辅助检查行后重排影像行号：被删行取消关联，其后的行依次前移。 */
+  const reindexAuxiliaryAssets = async (removedLine: number, actorId: string) => {
+    try {
+      for (const asset of assets) {
+        const match = /^auxiliaryExam(?:#(\d+))?$/.exec(asset.recordField ?? '');
+        if (!match) continue;
+        const line = match[1] === undefined ? 0 : Number(match[1]);
+        if (line === removedLine) {
+          // 第 1 行同时兼容旧数据的 auxiliaryExam 标记。
+          await linkAssetToRecordField(asset.id, undefined, actorId);
+        } else if (line > removedLine) {
+          await linkAssetToRecordField(asset.id, auxFieldKey(line - 1), actorId);
+        }
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '影像行号整理失败', 'error');
     }
   };
 
@@ -479,38 +611,101 @@ export function RecordDrawer({
             <div className="record-form">
               {visibleFieldKeys.map((key) => {
                 const toothRow = TOOTH_FIELDS.includes(key);
-                const selected = toothMap[key] ?? [];
+                const lines = fieldLines[key] ?? [''];
                 return <div className={`record-row${toothRow ? ' is-tooth' : ''}`} key={key}>
                   <label className="record-row-label">{RECORD_FIELD_LABELS[key]}</label>
                   <div className="record-field-main">
-                    <div className="record-field-line">
-                      {toothRow && <ToothQuadrantMap
-                        teeth={selected}
-                        marks={toothMarks}
-                        title={`为${RECORD_FIELD_LABELS[key]}选择牙位；选中后需点「同步牙位」才写入病历`}
-                        onClick={(event) => openToothPicker(key, event.currentTarget)}
-                      />}
-                      <div className="record-textarea-wrap">
-                        <SuggestingTextarea
-                          field={key}
-                          className="record-textarea"
-                          value={values[key]}
-                          onChange={(next) => setField(key, next)}
-                          index={suggestionIndex}
-                          specialties={specialtyKeys}
-                          maxLength={FIELD_LIMIT}
-                          ariaLabel={RECORD_FIELD_LABELS[key]}
-                          placeholder="请输入，输入关键词可联想常用短语"
-                        />
+                    {lines.map((text, index) => {
+                      const otherLength = lines.reduce((sum, line, i) => (i === index ? sum : sum + line.length), 0);
+                      return <div className="record-field-item" key={index}>
+                        <div className="record-field-line">
+                        {toothRow && <ToothQuadrantMap
+                          teeth={toothMap[`${key}#${index}`] ?? []}
+                          marks={toothMarks}
+                          title={`为${RECORD_FIELD_LABELS[key]}第${index + 1}行选择牙位；选中后需点「同步牙位」才写入病历`}
+                          onClick={(event) => openToothPicker(key, index, event.currentTarget)}
+                        />}
+                        <div className="record-textarea-wrap">
+                          <SuggestingTextarea
+                            field={key}
+                            className="record-textarea"
+                            value={text}
+                            onChange={(next) => setField(key, index, next)}
+                            index={suggestionIndex}
+                            specialties={specialtyKeys}
+                            maxLength={Math.max(20, FIELD_LIMIT - otherLength)}
+                            ariaLabel={index === 0 ? RECORD_FIELD_LABELS[key] : `${RECORD_FIELD_LABELS[key]}第${index + 1}行`}
+                            placeholder="请输入，输入关键词可联想常用短语"
+                          />
+                        </div>
+                        {index === 0
+                          ? <button
+                            type="button"
+                            className="record-plus"
+                            title="新增一行"
+                            aria-label={`为${RECORD_FIELD_LABELS[key]}新增一行`}
+                            onClick={() => addFieldLine(key)}
+                          >+</button>
+                          : <button
+                            type="button"
+                            className="record-line-remove"
+                            title="删除这一行（本行关联影像不会删除）"
+                            aria-label={`删除${RECORD_FIELD_LABELS[key]}第${index + 1}行`}
+                            onClick={() => removeFieldLine(key, index)}
+                          ><X size={12} /></button>}
                       </div>
-                      {toothRow && <button
-                        type="button"
-                        className="record-plus"
-                        title="选择牙位"
-                        aria-label={`选择${RECORD_FIELD_LABELS[key]}牙位`}
-                        onClick={(event) => openToothPicker(key, event.currentTarget)}
-                      >+</button>}
-                    </div>
+                      {key === 'auxiliaryExam' && <div className="record-aux-media">
+                        {auxiliaryPreviewsByLine(index).length > 0 && <div className="record-photo-strip">
+                          {auxiliaryPreviewsByLine(index).map((item) => <span className="record-aux-photo" key={item.id}>
+                            <img src={item.url} alt={item.name} title={item.name} />
+                            <button
+                              type="button"
+                              title="取消与本行影像的关联"
+                              aria-label={`取消关联 ${item.name}`}
+                              onClick={() => void toggleAuxiliaryImage(item.id, index, true)}
+                            ><X size={10} /></button>
+                          </span>)}
+                        </div>}
+                        <div className="record-aux-actions">
+                          <button
+                            type="button"
+                            className="record-aux-button"
+                            disabled={!encounter || uploading}
+                            onClick={() => { setAuxUploadLine(index); auxFileRef.current?.click(); }}
+                          >
+                            <ImagePlus size={13} />{uploading && auxUploadLine === index ? '上传中…' : '上传影像'}
+                          </button>
+                          <button
+                            type="button"
+                            className="record-aux-button"
+                            disabled={!encounter || !otherPreviews.length}
+                            onClick={() => setAuxPickerOpen((open) => open === index ? null : index)}
+                          >关联已有影像</button>
+                          <span className="record-aux-hint">关联后可在本行直接查看对应片子</span>
+                        </div>
+                        {auxPickerOpen === index && <div className="record-aux-picker">
+                          <p>选择本次就诊已有影像，关联到辅助检查第 {index + 1} 行</p>
+                          <div className="record-photo-strip">
+                            {otherPreviews.map((item) => <button
+                              key={item.id}
+                              type="button"
+                              className="record-aux-pick"
+                              title={item.name}
+                              onClick={() => void toggleAuxiliaryImage(item.id, index, false)}
+                            ><img src={item.url} alt={item.name} /></button>)}
+                          </div>
+                        </div>}
+                      </div>}
+                    </div>;
+                    })}
+                    <input
+                      ref={auxFileRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(event) => void uploadAuxiliaryImages(event.target.files, auxUploadLine)}
+                    />
                     <span className="record-counter">{values[key].length} / {FIELD_LIMIT}</span>
                   </div>
                 </div>;
@@ -645,7 +840,11 @@ export function RecordDrawer({
         reviewKey={`${encounter?.id ?? 'new'}:${qualitySession}`}
         saving={saving}
         onClose={() => setQualityOpen(false)}
-        onApply={(field, suggestion) => setValues((before) => ({ ...before, [field]: appendRecordSuggestion(before[field], suggestion) }))}
+        onApply={(field, suggestion) => setFieldLines((before) => {
+          const lines = [...(before[field] ?? [''])];
+          lines[0] = appendRecordSuggestion(lines[0] ?? '', suggestion);
+          return { ...before, [field]: lines };
+        })}
         onLocate={(field) => {
           setQualityOpen(false);
           requestAnimationFrame(() => {
@@ -666,14 +865,14 @@ export function RecordDrawer({
       {toothPicker && <ToothPopover
         x={toothPicker.x}
         y={toothPicker.y}
-        value={toothMap[toothPicker.field] ?? []}
+        value={toothMap[`${toothPicker.field}#${toothPicker.line}`] ?? []}
         marks={toothMarks}
         onToggleMark={(code, letter) => setToothMarks((before) => {
           const current = before[code] ?? [];
           const next = current.includes(letter) ? current.filter((item) => item !== letter) : [...current, letter];
           return { ...before, [code]: next };
         })}
-        onChange={(teeth) => markTeeth(toothPicker.field, teeth)}
+        onChange={(teeth) => markTeeth(toothPicker.field, toothPicker.line, teeth)}
         onSync={syncTeethAcrossFields}
         onClose={() => setToothPicker(null)}
       />}
@@ -684,6 +883,7 @@ export function RecordDrawer({
         presetPatientId={patient?.id}
         presetEncounterId={encounter?.id}
         presetDentistId={dentistId || encounter?.dentistId}
+        presetTeeth={recordTeeth}
         backdropClassName="record-lab-backdrop"
         onClose={() => {
           setLabFormOpen(false);

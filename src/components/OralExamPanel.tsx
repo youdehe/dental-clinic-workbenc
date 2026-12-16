@@ -21,6 +21,7 @@ import { useSession } from '@/services/session';
 import { Badge, Button, Field, Notice, useToast } from '@/components/ui';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { OralToothChart } from './OralToothChart';
+import { OralReportModal } from './OralReportModal';
 import { PerioQuickPanel } from './PerioQuickPanel';
 
 const FINDING_KINDS = Object.keys(ORAL_FINDING_LABELS) as OralFindingKind[];
@@ -86,6 +87,7 @@ export function OralExamPanel({ patient, encounters, exams, receivables = [], on
   const [detailKind, setDetailKind] = useState<OralFindingKind>('CARIES');
   const [saving, setSaving] = useState(false);
   const [showAllKinds, setShowAllKinds] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const treatmentHistory = useMemo(
     () => buildToothHistory(
@@ -294,6 +296,7 @@ export function OralExamPanel({ patient, encounters, exams, receivables = [], on
               {formatDate(record.examinedAt, true)} · {record.examinerId === currentUser?.id ? '本人' : users.find((user) => user.id === record.examinerId)?.name ?? '医生'}
             </option>)}
           </select>}
+          <Button size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>口腔报告</Button>
           <Button size="sm" icon={<Plus size={13} />} onClick={startNew}>新建检查</Button>
         </div>
       </section>
@@ -451,6 +454,17 @@ export function OralExamPanel({ patient, encounters, exams, receivables = [], on
       </section>
 
       <PerioQuickPanel patient={patient} exams={exams} />
+
+      <OralReportModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        patient={patient}
+        encounters={encounters}
+        receivables={receivables}
+        exams={exams}
+        oralExams={records ?? []}
+        hasUnsavedOralDraft={dirty}
+      />
     </div>
   );
 }

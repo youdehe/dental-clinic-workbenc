@@ -10,7 +10,8 @@ import {
 } from '@/components/ui';
 
 export function PatientTagsPage() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.tagManage');
   const { toast } = useToast();
   const tags = useLiveQuery(() => db.patientTags.orderBy('sortOrder').toArray(), [], []) ?? [];
   const patients = useLiveQuery(() => db.patients.filter((patient) => !patient.deletedAt).toArray(), [], []) ?? [];

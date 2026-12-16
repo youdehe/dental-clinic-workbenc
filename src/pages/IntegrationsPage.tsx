@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  ArrowRight, BrainCircuit, CheckCircle2, Clock3, Database, ExternalLink, FileSpreadsheet,
-  FileUp, FolderOpen, KeyRound, Link2, Plug, ScanLine, ShieldCheck, Trash2, Unplug, UserRound,
+  ArrowRight, Blocks, BrainCircuit, CheckCircle2, Clock3, Database, ExternalLink, FileSpreadsheet,
+  FileUp, FolderOpen, KeyRound, Link2, Plug, RefreshCw, ScanLine, ShieldCheck, Trash2, Unplug, UserRound,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type { AssetCategory, ClinicalAsset, Patient } from '@/domain/types';
@@ -19,6 +19,8 @@ import { Badge, Button, Card, ConfirmDialog, Field, Notice, PageHeader, useToast
 import { PatientSelect } from '@/components/PatientSelect';
 import { LocalImagingImportModal } from '@/components/LocalImagingImportModal';
 import { DeviceImportModal } from '@/components/DisinfectionDeviceImportModal';
+import { FunctionalModulesPanel } from '@/components/FunctionalModulesPanel';
+import { IntegrationDataSourcesPanel } from '@/components/IntegrationDataSourcesPanel';
 
 interface ProviderMeta {
   id: IntegrationProviderId;
@@ -131,9 +133,11 @@ export function IntegrationsPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const imagingAiMode = location.pathname === '/management/imaging-ai';
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.integrationManage');
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
+  const [section, setSection] = useState<'sources' | 'manual' | 'modules' | 'recent'>(() => imagingAiMode ? 'manual' : 'sources');
   const [selectedId, setSelectedId] = useState<IntegrationProviderId>(imagingAiMode ? 'DEEPCARE' : 'SHINING3D');
   const settings = useLiveQuery(() => getIntegrationSettings(), [], parseIntegrationSettings(undefined));
   const provider = PROVIDERS.find((item) => item.id === selectedId) ?? PROVIDERS[0];
@@ -170,6 +174,7 @@ export function IntegrationsPage() {
 
   useEffect(() => {
     setSelectedId(imagingAiMode ? 'DEEPCARE' : 'SHINING3D');
+    if (imagingAiMode) setSection('manual');
   }, [imagingAiMode]);
 
   useEffect(() => {
@@ -280,16 +285,31 @@ export function IntegrationsPage() {
       title={imagingAiMode ? '影像 AI 分析' : '模块与集成'}
       description={imagingAiMode
         ? '集中管理 DeepCare 影像 AI 接入，导入原始影像、分析报告与返回结果；所有结果均作为待复核资料归档，不自动写入诊断。'
-        : '集中管理先临口扫、DeepCare 羽医甘蓝及其他第三方模块，并导入设备文件、AI 报告和旧门诊业务数据。'}
+        : '按“功能模块”和“第三方数据接入”分类管理扩展入口、设备目录、网络清单、厂商参数与资料归档。'}
       actions={<div className="page-header-actions">
-        {provider.localImport && <Button variant="primary" icon={<FolderOpen size={14} />} onClick={() => setLocalImportOpen(true)}>选择本地影像 / 文件夹</Button>}
-        {provider.disinfectionImport && <Button variant="primary" icon={<FileUp size={14} />} onClick={() => setDisinfectionImportOpen(true)}>导入批次 / 监测文件</Button>}
-        {imagingAiMode && <Button icon={<BrainCircuit size={14} />} onClick={() => fileRef.current?.click()}>选择影像 / AI 报告</Button>}
-        <Button icon={<FileSpreadsheet size={14} />} onClick={() => navigate('/management/data?import=1')}>Excel / CSV 业务导入</Button>
+        {(imagingAiMode || section === 'manual') && <>
+          {provider.localImport && <Button variant="primary" icon={<FolderOpen size={14} />} onClick={() => setLocalImportOpen(true)}>批量识别本地文件夹</Button>}
+          {provider.disinfectionImport && <Button variant="primary" icon={<FileUp size={14} />} onClick={() => setDisinfectionImportOpen(true)}>导入批次 / 监测文件</Button>}
+          {imagingAiMode && <Button icon={<BrainCircuit size={14} />} onClick={() => fileRef.current?.click()}>选择影像 / AI 报告</Button>}
+        </>}
+        <Button icon={<FileSpreadsheet size={14} />} onClick={() => navigate('/management/data?import=1')}>业务数据导入</Button>
         <Button variant="primary" icon={<FolderOpen size={14} />} onClick={() => navigate('/management/assets')}>全部临床资料</Button>
       </div>}
     />
 
+    {!imagingAiMode && <div className="integration-category-tabs primary" role="tablist" aria-label="模块与集成分类">
+      <button type="button" role="tab" aria-selected={section !== 'modules'} className={section !== 'modules' ? 'active' : ''} onClick={() => setSection('sources')}><Database size={18} /><span><strong>第三方数据接入</strong><small>本地 / 网络存储、厂商接口、设备文件与离店自动读取</small></span></button>
+      <button type="button" role="tab" aria-selected={section === 'modules'} className={section === 'modules' ? 'active' : ''} onClick={() => setSection('modules')}><Blocks size={18} /><span><strong>功能模块</strong><small>已有功能直达，以及门诊后续扩展的业务系统入口</small></span></button>
+    </div>}
+    {!imagingAiMode && section !== 'modules' && <div className="integration-subnav" role="tablist" aria-label="第三方数据接入功能">
+      <button type="button" role="tab" aria-selected={section === 'sources'} className={section === 'sources' ? 'active' : ''} onClick={() => setSection('sources')}><RefreshCw size={13} />数据源与离店读取</button>
+      <button type="button" role="tab" aria-selected={section === 'manual'} className={section === 'manual' ? 'active' : ''} onClick={() => setSection('manual')}><Plug size={13} />厂商参数与手动导入</button>
+      <button type="button" role="tab" aria-selected={section === 'recent'} className={section === 'recent' ? 'active' : ''} onClick={() => setSection('recent')}><Clock3 size={13} />最近归档</button>
+    </div>}
+
+    {!imagingAiMode && section === 'modules' && <FunctionalModulesPanel embedded />}
+    {!imagingAiMode && section === 'sources' && <IntegrationDataSourcesPanel />}
+    {(!imagingAiMode ? section === 'manual' : true) && <>
     <Notice tone="blue">
       {provider.localImport
         ? '本地接入支持选择设备导出的影像文件或文件夹，按 DICOM 信息、患者目录或文件名匹配。当前不直接读取牙片宝私有数据库、不后台监听；在线自动同步需厂商提供公开接口或本机数据协议。'
@@ -450,7 +470,9 @@ export function IntegrationsPage() {
         </div>
       </Card>}
     </div>
+    </>}
 
+    {(!imagingAiMode ? section === 'recent' : true) && <>
     <Card className="integration-recent-card">
       <div className="card-header">
         <div><div className="card-title"><Clock3 size={16} />最近第三方资料</div><span className="card-extra">共 {(integrationAssets ?? []).length} 个由本页归档的文件，实时来自临床资料表</span></div>
@@ -476,6 +498,7 @@ export function IntegrationsPage() {
       <div><strong>需要迁移患者、就诊或收费数据？</strong><span>使用原有批量导入，先识别 Excel / CSV、预览错误，再决定是否写入；不会与本次资料归档混用。</span></div>
       <Button icon={<FileSpreadsheet size={14} />} onClick={() => navigate('/management/data?import=1')}>前往业务数据导入</Button>
     </div>
+    </>}
 
     <LocalImagingImportModal
       open={localImportOpen}

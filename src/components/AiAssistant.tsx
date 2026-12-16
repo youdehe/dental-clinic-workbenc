@@ -36,7 +36,8 @@ function actionLabel(message: AiChatMessage): string {
 export function AiAssistant() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.aiAdmin');
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [hydrated, setHydrated] = useState(false);

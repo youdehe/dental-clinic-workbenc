@@ -1,6 +1,7 @@
 import { db } from '@/data/db';
 import type { TaxPolicy, TaxPolicyRuleValues } from '@/domain/taxAnalysis';
 import { baseFields, BusinessError, requireActor } from './repository';
+import { hasPermission } from '@/domain/permissions';
 import { createId, nowIso, sha256 } from './id';
 import { recordAudit } from './audit';
 
@@ -311,7 +312,7 @@ export async function checkOnePolicy(actorId: string, policy: TaxPolicy): Promis
 
 export async function checkPolicyUpdates(actorId: string, policyIds?: string[]): Promise<PolicyCheckResult[]> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅管理员可更新税务政策依据。');
+  if (!hasPermission(actor, 'action.taxManage')) throw new BusinessError('FORBIDDEN', '当前员工无权更新税务政策依据。');
   await ensureTaxPolicies();
   const all = await db.taxPolicies.toArray();
   const targets = policyIds ? all.filter((policy) => policyIds.includes(policy.id)) : all;
@@ -328,7 +329,7 @@ export async function checkPolicyUpdates(actorId: string, policyIds?: string[]):
 
 export async function adoptPolicyUpdate(actorId: string, policyId: string): Promise<void> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅管理员可采用税务政策更新。');
+  if (!hasPermission(actor, 'action.taxManage')) throw new BusinessError('FORBIDDEN', '当前员工无权采用税务政策更新。');
   const policy = await db.taxPolicies.get(policyId);
   if (!policy) throw new Error('政策依据不存在。');
   if (policy.status !== 'UPDATE_AVAILABLE') throw new Error('当前没有待确认的更新。');
@@ -354,7 +355,7 @@ export async function adoptPolicyUpdate(actorId: string, policyId: string): Prom
 
 export async function addOfficialPolicyLink(actorId: string, url: string, title: string): Promise<TaxPolicy> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅管理员可收录税务政策链接。');
+  if (!hasPermission(actor, 'action.taxManage')) throw new BusinessError('FORBIDDEN', '当前员工无权收录税务政策链接。');
   if (!isOfficialPolicyUrl(url)) throw new Error('请填写允许的官方 HTTPS 原文链接（税务总局、财政部、中国政府网、全国人大或司法部）。');
   const cleanTitle = title.trim();
   if (!cleanTitle) throw new Error('请填写政策标题，便于后续识别。');

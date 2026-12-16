@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from '@/components/AppShell';
 import { ToastProvider } from '@/components/ui';
 import { SessionProvider } from '@/services/session';
@@ -19,15 +19,16 @@ import InventoryPage from '@/pages/InventoryPage';
 import { DisinfectionPage } from '@/pages/DisinfectionPage';
 import LabOrdersPage from '@/pages/LabOrdersPage';
 import LabFactoriesPage from '@/pages/LabFactoriesPage';
-import { LabProjectsPage } from '@/pages/LabProjectsPage';
+import LabReconciliationPage from '@/pages/LabReconciliationPage';
 import { LabResourcesPage, LabTasksPage } from '@/pages/LabAnalyticsPages';
 import FinancePage from '@/pages/FinancePage';
 import ExpensesPage from '@/pages/ExpensesPage';
 import { AnalyticsPage, MetricsPage } from '@/pages/AnalyticsPage';
 import {
-  ClinicInfoPage, HrManagementPage, ManagementDataPage, PracticeManagementPage, SecurityManagementPage,
+  ClinicInfoPage, HrManagementPage, ManagementDataPage, SecurityManagementPage,
 } from '@/pages/ManagementPages';
 import { RecordSettingsPage } from '@/pages/RecordSettingsPage';
+import { CasePresentationPage } from '@/pages/CasePresentationPage';
 import { PatientTagsPage } from '@/pages/PatientTagsPage';
 import { PerformancePage } from '@/pages/PerformancePage';
 import OnlineOperationsPage from '@/pages/OnlineOperationsPage';
@@ -39,8 +40,12 @@ import { IntegrationsPage } from '@/pages/IntegrationsPage';
 import { AiSettingsPage } from '@/pages/AiSettingsPage';
 import { MemberSettingsPage } from '@/pages/MemberSettingsPage';
 import { runAutomaticCouponGrants } from '@/services/couponService';
+import { checkOfficialPriceNotices, getOrCreatePriceSyncState } from '@/services/officialPriceSyncService';
 import { ensureRoutineTaskInstances, ensureRoutineTemplates } from '@/services/routineService';
 import { todayLocal } from '@/services/id';
+import { useSession } from '@/services/session';
+import { firstAccessiblePath, permissionForPath } from '@/domain/permissions';
+import { Notice } from '@/components/ui';
 
 class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { error?: Error }> {
   state: { error?: Error } = {};
@@ -70,11 +75,38 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { 
   }
 }
 
+function PermissionGuard({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
+  const { currentUser, can } = useSession();
+  if (!currentUser) {
+    return <div className="management-page"><Notice tone="blue">正在读取当前操作员与功能权限…</Notice></div>;
+  }
+  const permission = permissionForPath(location.pathname);
+  if (permission && !can(permission)) {
+    const fallback = firstAccessiblePath(currentUser);
+    if (fallback && fallback !== location.pathname) return <Navigate to={fallback} replace state={{ permissionDenied: true }} />;
+    return <div className="management-page permission-denied-page">
+      <Notice tone="orange">当前员工没有访问此功能的权限。请由门诊管理员在“人事管理 → 权限”中单独允许，或在右上角切换有权限的员工。</Notice>
+      <div className="cell-secondary">当前页面：{location.pathname}</div>
+    </div>;
+  }
+  return <>{children}</>;
+}
+
 export default function App() {
   useEffect(() => {
     void ensureRoutineTemplates()
       .then(() => ensureRoutineTaskInstances(todayLocal()))
       .catch((error) => console.error('例行工作提醒初始化失败', error));
+  }, []);
+  useEffect(() => {
+    // 应用启动后延迟做一次受限频的公开通知检查；应用关闭时不会运行，也不发送业务数据。
+    const timer = window.setTimeout(() => {
+      void getOrCreatePriceSyncState()
+        .then((state) => state.autoCheckEnabled ? checkOfficialPriceNotices() : undefined)
+        .catch(() => undefined);
+    }, 8000);
+    return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
     const key = 'coupon-auto-check-date';
@@ -92,6 +124,7 @@ export default function App() {
       <SessionProvider>
         <AiThemeProvider>
         <AppShell>
+          <PermissionGuard>
           <Routes>
             <Route path="/" element={<Navigate to="/today" replace />} />
             <Route path="/today" element={<TodayPage />} />
@@ -117,10 +150,12 @@ export default function App() {
             <Route path="/lab/factories" element={<LabFactoriesPage />} />
             <Route path="/lab/tasks" element={<LabTasksPage />} />
             <Route path="/lab/resources" element={<LabResourcesPage />} />
-            <Route path="/lab/costs" element={<Navigate to="/lab/resources?tab=costs" replace />} />
+            <Route path="/lab/reconciliation" element={<LabReconciliationPage />} />
+            <Route path="/lab/costs" element={<Navigate to="/lab/resources" replace />} />
             <Route path="/lab/projects" element={<Navigate to="/lab/resources?tab=projects" replace />} />
             <Route path="/follow-ups" element={<FollowUpsPage />} />
             <Route path="/finance" element={<FinancePage />} />
+            <Route path="/finance/:view" element={<FinancePage />} />
             <Route path="/expenses" element={<ExpensesPage />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
             <Route path="/metrics" element={<MetricsPage />} />
@@ -129,10 +164,11 @@ export default function App() {
             <Route path="/settings" element={<Navigate to="/management/clinic" replace />} />
             <Route path="/management/clinic" element={<ClinicInfoPage />} />
             <Route path="/management/hr" element={<HrManagementPage />} />
-            <Route path="/management/practice" element={<PracticeManagementPage />} />
+            <Route path="/management/practice" element={<Navigate to="/management/clinic?tab=practice" replace />} />
             <Route path="/management/charge-items" element={<ChargeItemsPage />} />
             <Route path="/management/members" element={<MemberSettingsPage />} />
             <Route path="/management/records" element={<RecordSettingsPage />} />
+            <Route path="/management/cases" element={<CasePresentationPage />} />
             <Route path="/management/tags" element={<PatientTagsPage />} />
             <Route path="/performance" element={<PerformancePage />} />
             <Route path="/online-ops" element={<OnlineOperationsPage />} />
@@ -149,6 +185,7 @@ export default function App() {
             <Route path="/management" element={<Navigate to="/management/clinic" replace />} />
             <Route path="*" element={<Navigate to="/today" replace />} />
           </Routes>
+          </PermissionGuard>
         </AppShell>
         </AiThemeProvider>
       </SessionProvider>

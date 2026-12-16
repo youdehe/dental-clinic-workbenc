@@ -15,7 +15,9 @@ import {
 const categoryLabel = (category: InventoryCategory) => MATERIAL_CATEGORIES.find((item) => item.value === category)?.label ?? category;
 
 export function MaterialCatalogPage() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.materialManage');
+  const canSync = can('action.materialSync');
   const { toast } = useToast();
   const materials = useLiveQuery(() => db.materialCatalog.toArray(), [], []) ?? [];
 
@@ -135,7 +137,7 @@ export function MaterialCatalogPage() {
             <td>{item.active ? <Badge tone="green">启用</Badge> : <Badge tone="gray">停用</Badge>}</td>
             <td>{item.syncedItemId ? <Badge tone="blue">已同步</Badge> : <span className="cell-secondary">未同步</span>}</td>
             <td><div className="table-actions">
-              {!item.syncedItemId && <Button size="sm" variant="ghost" icon={<Link2 size={13} />} loading={syncingId === item.id} disabled={!isAdmin} onClick={() => void sync(item)}>同步到库房</Button>}
+              {!item.syncedItemId && <Button size="sm" variant="ghost" icon={<Link2 size={13} />} loading={syncingId === item.id} disabled={!canSync} onClick={() => void sync(item)}>同步到库房</Button>}
               <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={!isAdmin} onClick={() => { setEditing(item); setFormOpen(true); }}>编辑</Button>
               <Button size="sm" variant="ghost" disabled={!isAdmin} onClick={() => void toggle(item)}>{item.active ? '停用' : '启用'}</Button>
               <Button size="sm" variant="link" disabled={!isAdmin || !!item.syncedItemId} onClick={() => setDeleteTarget(item)}>删除</Button>

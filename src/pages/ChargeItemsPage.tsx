@@ -80,7 +80,8 @@ const ROLE_LABELS = { BASE: '主项目', SURCHARGE: '加收项', REDUCTION: '减
 type CatalogFilter = 'ALL' | 'NEEDS_REVIEW' | 'PRICE_PENDING' | 'VARIANT' | 'KIND_SUGGESTED' | 'KIND_MANUAL' | ChargeItemKind;
 
 function ItemsTab() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.chargeCatalogManage');
   const { toast } = useToast();
   const categories = useLiveQuery(() => db.chargeCategories.orderBy('sortOrder').toArray(), [], []) ?? [];
   const items = useLiveQuery(async () => (await db.treatmentItems.toArray())
@@ -196,7 +197,7 @@ function ItemsTab() {
       kind: item.kind ?? 'UNCONFIRMED',
       inventoryItemId: item.kind === 'CONSUMABLE' ? item.inventoryItemId ?? '' : '',
       consumablePricingMode: item.kind === 'CONSUMABLE' ? item.consumablePricingMode ?? 'PURCHASE_COST' : 'PURCHASE_COST',
-      manualPriceReason: item.kind === 'CONSUMABLE' ? item.manualPriceReason ?? '' : '',
+      manualPriceReason: item.kind === 'CONSUMABLE' && typeof item.manualPriceReason === 'string' ? item.manualPriceReason : '',
       defaultQuantity: String(item.kind === 'CONSUMABLE' ? item.defaultQuantity ?? 1 : 1),
     });
     setFormOpen(true);
@@ -746,7 +747,8 @@ function ItemsTab() {
 }
 
 function PackagesTab() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.chargeCatalogManage');
   const { toast } = useToast();
   const packages = useLiveQuery(() => db.chargePackages.orderBy('sortOrder').toArray(), [], []) ?? [];
   const items = useLiveQuery(async () => (await db.treatmentItems.toArray())
@@ -934,7 +936,8 @@ function PackagesTab() {
 }
 
 function MethodsTab() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.chargeCatalogManage');
   const { toast } = useToast();
   const methods = useLiveQuery(() => db.chargeMethods.orderBy('sortOrder').toArray(), [], []) ?? [];
   const [formOpen, setFormOpen] = useState(false);

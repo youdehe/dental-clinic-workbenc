@@ -47,7 +47,8 @@ interface BatchImportSummary {
 
 export function DataPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const canManageData = can('action.dataManage');
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState('');
@@ -84,6 +85,7 @@ export function DataPage() {
   const backup = async () => {
     const pass = backupPass.trim();
     if (pass && pass.length < 6) { toast('备份口令至少 6 位', 'error'); return; }
+    if (!canManageData) { toast('当前员工没有数据备份权限。', 'error'); return; }
     setBusy('backup');
     try {
       await createBackup(currentUser!.id, (p) => setProgress(`${p.stage}${p.total ? `（${p.current}/${p.total}）` : ''}`), pass || undefined);
@@ -95,6 +97,7 @@ export function DataPage() {
 
   const chooseFile = async (file?: File) => {
     if (!file) return;
+    if (!canManageData) { toast('当前员工没有恢复备份权限。', 'error'); return; }
     setBusy('inspect');
     try {
       const result = await inspectBackup(file, backupPass.trim() || undefined);
@@ -105,6 +108,7 @@ export function DataPage() {
 
   const restore = async () => {
     if (!inspection) return;
+    if (!canManageData) { toast('当前员工没有恢复备份权限。', 'error'); return; }
     if (restoreMode === 'REPLACE' && confirmText !== '恢复并替换') { toast('请输入确认文字', 'error'); return; }
     setBusy('restore');
     try {
@@ -117,6 +121,7 @@ export function DataPage() {
   };
 
   const exportJson = async () => {
+    if (!canManageData) { toast('当前员工没有导出迁移数据权限。', 'error'); return; }
     setBusy('json');
     try { await exportMigrationJson(currentUser!.id); toast('云端迁移 JSON 已导出（不含原始文件）'); }
     catch (error) { toast(error instanceof Error ? error.message : '导出失败', 'error'); }
@@ -124,6 +129,7 @@ export function DataPage() {
   };
 
   const loadDemo = async () => {
+    if (!canManageData) { toast('当前员工没有写入测试数据的权限。', 'error'); return; }
     setBusy('demo');
     try {
       const result = await loadDemoDataset();
@@ -135,6 +141,7 @@ export function DataPage() {
   };
 
   const clearDemo = async () => {
+    if (!canManageData) { toast('当前员工没有清除测试数据的权限。', 'error'); return; }
     setBusy('demo-clear');
     try {
       await clearDemoDataset();
@@ -147,6 +154,7 @@ export function DataPage() {
   const lastRestored = meta.find((m) => m.key === 'lastRestoredAt')?.value;
 
   const openImport = () => {
+    if (!canManageData) { toast('当前员工没有批量导入数据权限。', 'error'); return; }
     setImportOpen(true);
     setImportFiles([]);
     setImportSummary(undefined);
@@ -238,6 +246,7 @@ export function DataPage() {
 
   async function runImport() {
     if (!currentUser || !importFiles.length) return;
+    if (!canManageData) { toast('当前员工没有批量导入数据权限。', 'error'); return; }
     if (replaceBusinessData && !window.confirm('将先下载完整备份，然后清空现有患者、就诊、收费、回访、加工等业务记录。是否继续？')) return;
     setBusy('import-commit');
     setImportSummary(undefined);
@@ -252,7 +261,7 @@ export function DataPage() {
         setProgress('正在导出替换前完整备份');
         await createBackup(currentUser.id, (progress) => setProgress(`替换前备份：${progress.stage}`));
         setProgress('正在清空现有业务数据');
-        await clearBusinessDataForLegacyImport();
+        await clearBusinessDataForLegacyImport(currentUser.id);
       }
       for (const file of ordered) {
         if (!file.entity) continue;
@@ -318,34 +327,34 @@ export function DataPage() {
         <input className="input" type="password" value={backupPass} onChange={(e) => setBackupPass(e.target.value)}
           placeholder="备份口令（可选，至少 6 位，恢复时需输入同一口令）" aria-label="备份口令" autoComplete="new-password"
           style={{ marginBottom: 8 }} />
-        <Button variant="primary" loading={busy === 'backup'} onClick={backup}>导出完整备份</Button>
+        <Button variant="primary" loading={busy === 'backup'} disabled={!canManageData} onClick={backup}>导出完整备份</Button>
         {progress && <div className="cell-secondary" style={{ marginTop: 8 }}>{progress}</div>}
       </Card>
       <Card className="data-action-card">
         <div className="data-action-icon orange"><RotateCcw size={24} /></div>
         <h3>从备份恢复</h3><p>先校验格式、版本与文件哈希。支持完整替换和按主键增量合并；加密备份需在上方填写同一口令。替换前请再次备份当前数据。</p>
-        <Button loading={busy === 'inspect'} icon={<Upload size={14} />} onClick={() => fileRef.current?.click()}>选择备份包</Button>
+        <Button loading={busy === 'inspect'} disabled={!canManageData} icon={<Upload size={14} />} onClick={() => fileRef.current?.click()}>选择备份包</Button>
         <input ref={fileRef} type="file" accept=".zip,.clinicbak" aria-label="选择要恢复的备份包" className="native-file-input" onChange={(e) => void chooseFile(e.target.files?.[0])} />
         {lastRestored && <div className="cell-secondary" style={{ marginTop: 8 }}>上次恢复：{formatDate(lastRestored, true)}</div>}
       </Card>
       <Card className="data-action-card">
         <div className="data-action-icon purple"><FileJson size={24} /></div>
         <h3>云端迁移数据</h3><p>导出标准业务 JSON，用于后续服务器导入；原始文件需另行通过对象存储或迁移工具上传。</p>
-        <Button loading={busy === 'json'} onClick={exportJson}>导出迁移 JSON</Button>
+        <Button loading={busy === 'json'} disabled={!canManageData} onClick={exportJson}>导出迁移 JSON</Button>
       </Card>
       <Card className="data-action-card">
         <div className="data-action-icon blue"><FileUp size={24} /></div>
         <h3>数据导入</h3>
         <p>支持旧门诊系统 Excel 与 CSV，多文件自动识别患者、就诊、病历、收费、回访、技加工、物资和加工厂，先预览校验再批量写入。</p>
-        <Button icon={<FileSpreadsheet size={14} />} onClick={openImport}>打开批量导入</Button>
+        <Button icon={<FileSpreadsheet size={14} />} disabled={!canManageData} onClick={openImport}>打开批量导入</Button>
       </Card>
       <Card className="data-action-card">
         <div className="data-action-icon orange"><Sparkles size={24} /></div>
         <h3>测试数据</h3>
         <p>一键写入带「演示数据」标记的患者、预约、病历、牙周检查、收费、库房、技加工与随访，便于试用各模块；可随时清除。</p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button variant="primary" loading={busy === 'demo'} onClick={() => void loadDemo()}>载入测试数据</Button>
-          {demoLoaded && <Button loading={busy === 'demo-clear'} icon={<Trash2 size={14} />} onClick={() => setDemoClearOpen(true)}>清除</Button>}
+          <Button variant="primary" loading={busy === 'demo'} disabled={!canManageData} onClick={() => void loadDemo()}>载入测试数据</Button>
+          {demoLoaded && <Button loading={busy === 'demo-clear'} disabled={!canManageData} icon={<Trash2 size={14} />} onClick={() => setDemoClearOpen(true)}>清除</Button>}
         </div>
         {demoLoaded && <div className="cell-secondary" style={{ marginTop: 8 }}>已载入测试数据，清除后可重新载入。</div>}
       </Card>
@@ -379,7 +388,7 @@ export function DataPage() {
             <li><span>3</span><div><strong>启用同步与冲突处理</strong><p>按 syncVersion / updatedAt 推送 outbox，服务端做事务、幂等、并发校验与审计；不是简单把浏览器数据库公开。</p></div></li>
             <li><span>4</span><div><strong>再开放患者端与多门店</strong><p>报告发布、患者授权、消息触达、多门店数据隔离必须在云端鉴权和备案合规完成后启用。</p></div></li>
           </ol>
-          {!isAdmin && <Notice tone="gray">恢复、导入与清空操作建议由管理员执行；当前本地原型未做登录鉴权，员工切换仅用于流程演示，不能视为安全边界。</Notice>}
+          {!canManageData && <Notice tone="gray">当前员工没有备份、恢复、导入与迁移数据的权限；如需操作，请由管理员在人事管理中单独授权。</Notice>}
         </div>
       </Card>
     </div>
@@ -416,7 +425,7 @@ export function DataPage() {
           <Button
             variant="primary"
             loading={busy === 'import-commit'}
-            disabled={!pendingTotal.newRows && !pendingTotal.updateRows}
+            disabled={!canManageData || (!pendingTotal.newRows && !pendingTotal.updateRows)}
             onClick={() => void runImport()}
           >开始导入 {pendingTotal.newRows + pendingTotal.updateRows} 行</Button>
         )}

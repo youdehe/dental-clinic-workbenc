@@ -45,7 +45,8 @@ function readCustomGroups(): string[] {
 
 export function PatientsPage() {
   const navigate = useNavigate();
-  const { currentUser } = useSession();
+  const { currentUser, can } = useSession();
+  const canDeletePatient = can('action.patientDelete');
   const { toast } = useToast();
   const [params, setParams] = useSearchParams();
   const globalQuery = params.get('q') ?? '';
@@ -730,7 +731,7 @@ export function PatientsPage() {
                             <button type="button" className="patient-row-action" onClick={() => openRecord(patient)}>病历</button>
                             <button type="button" className="patient-row-action" onClick={() => openPricing(patient, 'TREAT')}>处置</button>
                             <button type="button" className="patient-row-action" onClick={() => openPricing(patient, 'CHARGE')}>收费</button>
-                            <button type="button" className="patient-row-delete" aria-label={`从列表删除 ${patient.name}`} title={currentUser?.role === 'ADMIN' ? '从列表删除并保留历史记录' : '仅门诊管理员可删除患者'} aria-disabled={currentUser?.role !== 'ADMIN'} onClick={() => { if (currentUser?.role !== 'ADMIN') { toast('仅门诊管理员可删除患者；历史病历和财务记录会继续保留。', 'info'); return; } setDeleteTarget(patient); }}>删除</button>
+                            <button type="button" className="patient-row-delete" aria-label={`从列表删除 ${patient.name}`} title={canDeletePatient ? '从列表删除并保留历史记录' : '当前员工无删除患者档案的权限'} aria-disabled={!canDeletePatient} onClick={() => { if (!canDeletePatient) { toast('当前员工无删除患者档案的权限；历史病历和财务记录会继续保留。', 'info'); return; } setDeleteTarget(patient); }}>删除</button>
                           </td>
                         </tr>
                       );

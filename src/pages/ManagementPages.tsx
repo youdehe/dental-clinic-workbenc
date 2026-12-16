@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight, Building2, CheckCircle2, Database, KeyRound, Pencil, Plus,
   Save, Settings2, ShieldCheck, UserCog, UsersRound,
@@ -11,12 +11,36 @@ import { ROLE_LABELS } from '@/domain/labels';
 import { saveClinicProfile, saveStaff } from '@/services/clinicService';
 import { saveClinicThresholds } from '@/services/perioService';
 import { useSession } from '@/services/session';
+import { StaffPermissionsEditor } from '@/components/StaffPermissionsEditor';
+import { customPermissionCount, hasPermission, normalizePermissionOverrides, type PermissionOverrides } from '@/domain/permissions';
 import { AuditPage } from './AuditPage';
 import { DataPage } from './DataPage';
 import { Badge, Button, Card, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
 
 export function ClinicInfoPage() {
-  const { currentUser, isAdmin } = useSession();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') === 'practice' ? 'practice' : 'profile';
+  const switchTab = (tab: 'profile' | 'practice') => {
+    setSearchParams(tab === 'practice' ? { tab: 'practice' } : {}, { replace: true });
+  };
+  return <div className="management-page clinic-merged-page">
+    <PageHeader title="诊所信息" description={activeTab === 'profile'
+      ? '维护门诊基础档案、联系方式、营业时间和牙椅数量；名称与简称显示在顶栏。'
+      : '查看运营快捷入口，维护牙周提示与历史对比阈值；阈值不替代医生诊断。'} />
+    <Card className="clinic-merged-tabs-card">
+      <div className="tabs" role="tablist" aria-label="诊所信息设置">
+        <button type="button" role="tab" aria-selected={activeTab === 'profile'} className={`tab ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => switchTab('profile')}><Building2 size={15} />基础资料</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'practice'} className={`tab ${activeTab === 'practice' ? 'active' : ''}`} onClick={() => switchTab('practice')}><Settings2 size={15} />诊疗与运营</button>
+      </div>
+    </Card>
+    <div role="tabpanel" hidden={activeTab !== 'profile'}><ClinicProfilePanel /></div>
+    <div role="tabpanel" hidden={activeTab !== 'practice'}><PracticeManagementPanel /></div>
+  </div>;
+}
+
+function ClinicProfilePanel() {
+  const { currentUser, can } = useSession();
+  const canManageClinic = can('action.clinicManage');
   const { toast } = useToast();
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
   const [form, setForm] = useState({ name: '', shortName: '', code: '', phone: '', region: '', address: '', businessHours: '', chairCount: '3' });
@@ -60,26 +84,21 @@ export function ClinicInfoPage() {
     }
   };
 
-  return <div className="management-page">
-    <PageHeader
-      title="诊所信息"
-      description="维护门诊基础档案。名称和简称会显示在顶栏，其余资料用于内部管理；当前不会自动生成正式病历或报告抬头。"
-      actions={<Button variant="primary" icon={<Save size={15} />} loading={saving} disabled={!isAdmin} onClick={() => void save()}>保存资料</Button>}
-    />
-    {!isAdmin && <Notice tone="orange">当前为非管理员角色，仅可查看诊所资料。请在右上角切换至“王管理员”后修改。</Notice>}
+  return <>
+    {!canManageClinic && <Notice tone="orange">当前员工仅可查看诊所资料；如需修改，请由管理员在“人事管理 → 权限”中单独授权。</Notice>}
     {error && <Notice tone="red">{error}</Notice>}
     <Card>
-      <div className="card-header"><div><div className="card-title">基础信息</div><span className="card-extra">诊所编码由本地工作区初始化，不可自行修改</span></div><Badge tone="gray">本地单门店</Badge></div>
+      <div className="card-header"><div><div className="card-title">基础信息</div><span className="card-extra">诊所编码由本地工作区初始化，不可自行修改</span></div><div className="toolbar"><Badge tone="gray">本地单门店</Badge><Button variant="primary" size="sm" icon={<Save size={14} />} loading={saving} disabled={!canManageClinic} onClick={() => void save()}>保存资料</Button></div></div>
       <div className="card-body">
         <div className="form-grid management-profile-grid">
-          <Field label="诊所全称" required><input className="input" value={form.name} disabled={!isAdmin} onChange={(event) => update('name', event.target.value)} placeholder="如：天津河西世佳口腔诊所" /></Field>
-          <Field label="诊所简称" hint="显示在左上角顶栏，留空则使用全称"><input className="input" value={form.shortName} disabled={!isAdmin} onChange={(event) => update('shortName', event.target.value)} placeholder="如：世佳口腔" /></Field>
+          <Field label="诊所全称" required><input className="input" value={form.name} disabled={!canManageClinic} onChange={(event) => update('name', event.target.value)} placeholder="如：天津河西世佳口腔诊所" /></Field>
+          <Field label="诊所简称" hint="显示在左上角顶栏，留空则使用全称"><input className="input" value={form.shortName} disabled={!canManageClinic} onChange={(event) => update('shortName', event.target.value)} placeholder="如：世佳口腔" /></Field>
           <Field label="诊所编码"><input className="input mono" value={form.code} disabled /></Field>
-          <Field label="联系电话"><input className="input" value={form.phone} disabled={!isAdmin} onChange={(event) => update('phone', event.target.value)} placeholder="座机或手机号" /></Field>
-          <Field label="所在地区"><input className="input" value={form.region} disabled={!isAdmin} onChange={(event) => update('region', event.target.value)} placeholder="如：天津市河西区" /></Field>
-          <Field label="牙椅数量" hint="用于运营概览的同时开放工位上限，不用于椅位冲突校验"><input className="input" type="number" min={1} max={100} value={form.chairCount} disabled={!isAdmin} onChange={(event) => update('chairCount', event.target.value)} /></Field>
-          <Field label="营业时间"><input className="input" value={form.businessHours} disabled={!isAdmin} onChange={(event) => update('businessHours', event.target.value)} placeholder="如：周一至周日 07:00–19:30" /></Field>
-          <Field label="详细地址"><input className="input" value={form.address} disabled={!isAdmin} onChange={(event) => update('address', event.target.value)} placeholder="街道、门牌号及楼层" /></Field>
+          <Field label="联系电话"><input className="input" value={form.phone} disabled={!canManageClinic} onChange={(event) => update('phone', event.target.value)} placeholder="座机或手机号" /></Field>
+          <Field label="所在地区"><input className="input" value={form.region} disabled={!canManageClinic} onChange={(event) => update('region', event.target.value)} placeholder="如：天津市河西区" /></Field>
+          <Field label="牙椅数量" hint="用于运营概览的同时开放工位上限，不用于椅位冲突校验"><input className="input" type="number" min={1} max={100} value={form.chairCount} disabled={!canManageClinic} onChange={(event) => update('chairCount', event.target.value)} /></Field>
+          <Field label="营业时间"><input className="input" value={form.businessHours} disabled={!canManageClinic} onChange={(event) => update('businessHours', event.target.value)} placeholder="如：周一至周日 07:00–19:30" /></Field>
+          <Field label="详细地址"><input className="input" value={form.address} disabled={!canManageClinic} onChange={(event) => update('address', event.target.value)} placeholder="街道、门牌号及楼层" /></Field>
         </div>
       </div>
     </Card>
@@ -97,17 +116,19 @@ export function ClinicInfoPage() {
         </div>
       </Card>
     </div>
-  </div>;
+  </>;
 }
 
 const ROLE_OPTIONS = Object.entries(ROLE_LABELS) as Array<[UserRole, string]>;
 
 export function HrManagementPage() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, isAdmin, can } = useSession();
+  const canManageStaff = can('action.staffManage');
   const { toast } = useToast();
   const allUsers = useLiveQuery(() => db.users.toArray(), [], []) ?? [];
   const [includeInactive, setIncludeInactive] = useState(true);
   const [editing, setEditing] = useState<User | null>(null);
+  const [permissionStaff, setPermissionStaff] = useState<User | null>(null);
   const [creating, setCreating] = useState(false);
   const [busyId, setBusyId] = useState('');
 
@@ -128,7 +149,7 @@ export function HrManagementPage() {
 
   return <div className="management-page">
     <PageHeader title="人事管理" description="维护本机员工、岗位职称和操作角色。员工停用后不能再切换为当前操作员，历史审计仍保留原姓名关联。"
-      actions={<Button variant="primary" icon={<Plus size={15} />} disabled={!isAdmin} onClick={() => setCreating(true)}>新增员工</Button>} />
+      actions={<Button variant="primary" icon={<Plus size={15} />} disabled={!isAdmin || !canManageStaff} onClick={() => setCreating(true)}>新增员工</Button>} />
     <Notice tone="red" icon={<KeyRound size={16} />}>当前员工切换只是本地流程演示，没有密码、登录会话或服务端鉴权；这里不是完整的人力资源系统，不包含考勤、排班、薪酬、社保和绩效。</Notice>
     <Card>
       <div className="card-header">
@@ -141,46 +162,67 @@ export function HrManagementPage() {
           <tbody>{users.map((user) => <tr key={user.id} className={user.active ? '' : 'row-inactive'}>
             <td><div className="management-person"><span className="avatar" style={{ background: user.color, color: '#fff' }}>{user.initials}</span><div><strong>{user.name}</strong><span className="cell-secondary mono">{user.id}</span></div></div></td>
             <td>{user.title}</td>
-            <td><Badge tone={user.role === 'ADMIN' ? 'purple' : user.role === 'DENTIST' ? 'blue' : 'gray'}>{ROLE_LABELS[user.role]}</Badge></td>
+            <td><Badge tone={user.role === 'ADMIN' ? 'purple' : user.role === 'DENTIST' ? 'blue' : 'gray'}>{ROLE_LABELS[user.role]}</Badge>{customPermissionCount(user) > 0 && <div className="staff-custom-count">单独设置 {customPermissionCount(user)} 项</div>}</td>
             <td>{user.active ? <Badge tone="green">启用</Badge> : <Badge tone="gray">已停用</Badge>}{user.id === currentUser?.id && <div className="cell-secondary">当前操作员</div>}</td>
-            <td><div className="table-actions">
-              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={!isAdmin} onClick={() => setEditing(user)}>编辑</Button>
-              <Button size="sm" variant="link" loading={busyId === user.id} disabled={!isAdmin} onClick={() => void toggleActive(user)}>{user.active ? '停用' : '启用'}</Button>
+            <td><div className="table-actions staff-row-actions">
+              <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={!canManageStaff || (user.role === 'ADMIN' && !isAdmin)} onClick={() => { setPermissionStaff(null); setEditing(user); }}>编辑</Button>
+              <Button size="sm" variant="ghost" icon={<ShieldCheck size={13} />} disabled={!isAdmin || !canManageStaff} onClick={() => { setEditing(null); setPermissionStaff(user); }}>权限</Button>
+              <Button size="sm" variant="link" loading={busyId === user.id} disabled={!canManageStaff || (user.role === 'ADMIN' && !isAdmin)} onClick={() => void toggleActive(user)}>{user.active ? '停用' : '启用'}</Button>
             </div></td>
           </tr>)}</tbody>
         </table>
       </div>
       <div className="table-summary"><span>显示 {users.length} / {allUsers.length} 名员工</span><span>至少保留一名启用的门诊管理员</span></div>
     </Card>
-    <StaffModal open={creating || !!editing} staff={editing} onClose={() => { setCreating(false); setEditing(null); }} onSaved={() => { setCreating(false); setEditing(null); }} />
+    <StaffModal
+      open={creating || !!editing || !!permissionStaff}
+      staff={editing ?? permissionStaff}
+      initialTab={permissionStaff ? 'permissions' : 'profile'}
+      onClose={() => { setCreating(false); setEditing(null); setPermissionStaff(null); }}
+      onSaved={() => { setCreating(false); setEditing(null); setPermissionStaff(null); }}
+    />
   </div>;
 }
 
-function StaffModal({ open, staff, onClose, onSaved }: { open: boolean; staff: User | null; onClose: () => void; onSaved: () => void }) {
-  const { currentUser } = useSession();
+function StaffModal({ open, staff, initialTab = 'profile', onClose, onSaved }: {
+  open: boolean;
+  staff: User | null;
+  initialTab?: 'profile' | 'permissions';
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { currentUser, isAdmin } = useSession();
   const { toast } = useToast();
+  const canAssignPermissions = isAdmin && currentUser ? hasPermission(currentUser, 'action.staffManage') : false;
+  const [tab, setTab] = useState<'profile' | 'permissions'>(initialTab);
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
   const [role, setRole] = useState<UserRole>('DENTIST');
   const [active, setActive] = useState(true);
+  const [overrides, setOverrides] = useState<PermissionOverrides>({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
     setName(staff?.name ?? '');
     setTitle(staff?.title ?? '');
     setRole(staff?.role ?? 'DENTIST');
     setActive(staff?.active ?? true);
+    setOverrides({ ...(normalizePermissionOverrides(staff?.permissionOverrides) ?? {}) });
     setError('');
-  }, [open, staff]);
+  }, [open, staff, initialTab]);
 
   const submit = async () => {
     if (!currentUser) return;
     setSaving(true); setError('');
     try {
-      await saveStaff({ id: staff?.id, name, title, role, active }, currentUser.id);
-      toast(staff ? '员工资料已更新' : '员工已新增');
+      await saveStaff({
+        id: staff?.id, name, title, role, active,
+        permissionOverrides: canAssignPermissions ? overrides : undefined,
+      }, currentUser.id);
+      toast(staff ? '员工资料与权限已保存' : '员工已新增');
       onSaved();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : '保存失败');
@@ -189,21 +231,36 @@ function StaffModal({ open, staff, onClose, onSaved }: { open: boolean; staff: U
     }
   };
 
-  return <Modal open={open} onClose={onClose} title={staff ? `编辑员工 · ${staff.name}` : '新增本机员工'} width={560}
-    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={saving} onClick={() => void submit()}>保存员工</Button></>}>
-    <div className="form-grid">
-      <Field label="员工姓名" required><input className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="真实姓名或内部工号名称" /></Field>
-      <Field label="岗位 / 职称" required><input className="input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="如：主治医师 · 全科" /></Field>
-      <Field label="操作角色"><select className="select" value={role} onChange={(event) => setRole(event.target.value as UserRole)}>{ROLE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
-      <Field label="账号状态"><label className="checkbox-line management-active-check"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />允许切换为当前操作员</label></Field>
+  return <Modal
+    open={open}
+    onClose={onClose}
+    title={staff ? `${initialTab === 'permissions' ? '员工权限' : '编辑员工'} · ${staff.name}` : '新增本机员工'}
+    description={staff ? `${ROLE_LABELS[staff.role]} · ${staff.title}` : '先设置基础资料，也可以直接配置该员工的单独权限。'}
+    width={tab === 'permissions' ? 1180 : 600}
+    className={`staff-permission-modal ${tab === 'permissions' ? 'is-permission-mode' : 'is-profile-mode'}`}
+    footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" loading={saving} onClick={() => void submit()}>保存员工与权限</Button></>}
+  >
+    <div className="staff-modal-tabs">
+      <button type="button" className={tab === 'profile' ? 'active' : ''} onClick={() => setTab('profile')}>基础资料</button>
+      {canAssignPermissions && <button type="button" className={tab === 'permissions' ? 'active' : ''} onClick={() => setTab('permissions')}>功能与操作权限</button>}
     </div>
-    <div style={{ marginTop: 14 }}><Notice tone="gray">角色用于本地操作边界提示，不等于安全认证。新增员工不会创建密码或登录凭据。</Notice></div>
+    <div hidden={tab !== 'profile'}>
+      <div className="form-grid">
+        <Field label="员工姓名" required><input className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="真实姓名或内部工号名称" /></Field>
+        <Field label="岗位 / 职称" required><input className="input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="如：主治医师 · 全科" /></Field>
+        <Field label="操作角色" hint={!canAssignPermissions ? '仅门诊管理员可调整角色' : '切换角色会清空该员工原有的单独授权'}><select className="select" value={role} disabled={!canAssignPermissions} onChange={(event) => { setRole(event.target.value as UserRole); setOverrides({}); }}>{ROLE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+        <Field label="账号状态"><label className="checkbox-line management-active-check"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} />允许切换为当前操作员</label></Field>
+      </div>
+      <div style={{ marginTop: 14 }}><Notice tone="gray">角色决定默认功能范围；员工单独权限可在“功能与操作权限”中覆盖。新增员工不会创建密码或登录凭据。</Notice></div>
+    </div>
+    {tab === 'permissions' && canAssignPermissions && <StaffPermissionsEditor role={role} value={overrides} onChange={setOverrides} />}
     {error && <div style={{ marginTop: 12 }}><Notice tone="red">{error}</Notice></div>}
   </Modal>;
 }
 
-export function PracticeManagementPage() {
-  const { currentUser, isAdmin } = useSession();
+function PracticeManagementPanel() {
+  const { currentUser, can } = useSession();
+  const canManageClinic = can('action.clinicManage');
   const { toast } = useToast();
   const navigate = useNavigate();
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
@@ -232,8 +289,7 @@ export function PracticeManagementPage() {
     }
   };
 
-  return <div className="management-page">
-    <PageHeader title="诊所管理" description="配置诊疗提示阈值和查看当前门店运行概况。经营分析、库存和加工进度仍保留在原业务模块。" />
+  return <div className="clinic-practice-panel">
     <div className="management-entry-grid">
       <button type="button" onClick={() => navigate('/analytics')}><UsersRound size={19} /><span><strong>运营概览</strong><small>就诊、建档、牙周和报告统计</small></span><ArrowRight size={15} /></button>
       <button type="button" onClick={() => navigate('/finance')}><Database size={19} /><span><strong>财务分析</strong><small>实际收款、付款与现金流</small></span><ArrowRight size={15} /></button>
@@ -244,12 +300,12 @@ export function PracticeManagementPage() {
       <div className="card-body">
         <Notice tone="orange">PPD ≥4 mm 仅作为复查提示，不能单独用于牙周炎诊断、分期或疗效判断。请结合 CAL、影像、病史和医生检查。</Notice>
         <div className="threshold-grid" style={{ marginTop: 16 }}>
-          <Field label="关注阈值（mm）" hint="PPD 大于或等于该值计入关注位点"><input type="number" min={1} max={20} className="input" value={attention} disabled={!isAdmin} onChange={(event) => setAttention(Number(event.target.value))} /></Field>
-          <Field label="深袋提示阈值（mm）" hint="默认 ≥6 mm，仍需医生复核"><input type="number" min={1} max={20} className="input" value={deep} disabled={!isAdmin} onChange={(event) => setDeep(Number(event.target.value))} /></Field>
-          <Field label="稳定变化阈值（mm）" hint="|ΔPPD| ≤ 该值判为稳定，默认 1"><input type="number" min={0} max={10} step={0.5} className="input" value={stable} disabled={!isAdmin} onChange={(event) => setStable(Number(event.target.value))} /></Field>
+          <Field label="关注阈值（mm）" hint="PPD 大于或等于该值计入关注位点"><input type="number" min={1} max={20} className="input" value={attention} disabled={!canManageClinic} onChange={(event) => setAttention(Number(event.target.value))} /></Field>
+          <Field label="深袋提示阈值（mm）" hint="默认 ≥6 mm，仍需医生复核"><input type="number" min={1} max={20} className="input" value={deep} disabled={!canManageClinic} onChange={(event) => setDeep(Number(event.target.value))} /></Field>
+          <Field label="稳定变化阈值（mm）" hint="|ΔPPD| ≤ 该值判为稳定，默认 1"><input type="number" min={0} max={10} step={0.5} className="input" value={stable} disabled={!canManageClinic} onChange={(event) => setStable(Number(event.target.value))} /></Field>
         </div>
-        <div className="form-actions" style={{ marginTop: 16 }}><Button variant="primary" icon={<Save size={14} />} loading={saving} disabled={!isAdmin} onClick={() => void save()}>保存阈值</Button></div>
-        {!isAdmin && <div className="cell-secondary" style={{ marginTop: 8 }}>仅门诊管理员可修改阈值，请先切换操作员。</div>}
+        <div className="form-actions" style={{ marginTop: 16 }}><Button variant="primary" icon={<Save size={14} />} loading={saving} disabled={!canManageClinic} onClick={() => void save()}>保存阈值</Button></div>
+        {!canManageClinic && <div className="cell-secondary" style={{ marginTop: 8 }}>当前员工无修改权限；可由管理员在人事管理中单独授权。</div>}
       </div>
     </Card>
   </div>;

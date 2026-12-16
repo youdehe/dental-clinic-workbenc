@@ -6,7 +6,7 @@ import {
 } from '@/domain/chargeKindRules';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { BusinessError, queueUpsert, requireActor } from './repository';
+import { BusinessError, queueUpsert, requirePermission } from './repository';
 import { assertChargeInventoryScope } from './inventoryService';
 
 const VALID_KINDS = new Set<ChargeItemKind>(['SERVICE', 'CONSUMABLE', 'PRODUCT', 'MEMBERSHIP', 'OTHER', 'UNCONFIRMED']);
@@ -24,11 +24,7 @@ export interface ChargeKindSaveResult {
 }
 
 async function requireKindAdmin(actorId: string) {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') {
-    throw new BusinessError('FORBIDDEN', '只有门诊管理员可以维护收费项目的费用性质。');
-  }
-  return actor;
+  return requirePermission(actorId, 'action.chargeCatalogManage', '只有被授权维护收费项目的员工可以维护费用性质。');
 }
 
 function kindAuditSnapshot(item: TreatmentItem) {

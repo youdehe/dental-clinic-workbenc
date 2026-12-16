@@ -9,6 +9,8 @@ import { DateTimePicker } from '@/components/DateTimePicker';
 import type { AuditEvent } from '@/domain/types';
 
 const ENTITY_LABELS: Record<string, string> = {
+  PatientFamilyRelation: '亲友关系',
+  FamilyRelationType: '亲友关系称谓',
   DisinfectionDevice: '消毒设备',
   DisinfectionCycle: '消毒批次',
   DisinfectionMonitoring: '消毒监测',

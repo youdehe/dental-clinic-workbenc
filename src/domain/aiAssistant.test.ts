@@ -32,6 +32,19 @@ describe('AI assistant action protocol', () => {
     expect(extractAiActionJson('普通回复').action).toBeUndefined();
   });
 
+  it('extracts protocol JSON wrapped in prose or code fences', () => {
+    const wrapped = '好的，下面是结果：\n```json\n{"reply":"已处理","action":{"type":"findPatient","query":"张三"}}\n```\n如需继续请告诉我。';
+    const parsed = extractAiActionJson(wrapped);
+    expect(parsed.reply).toBe('已处理');
+    expect(parsed.action).toMatchObject({ type: 'findPatient' });
+
+    const withBracesInProse = '请按 {姓名} 补充信息。{"reply":"需要补充","action":{"type":"preparePatient","input":{"name":"张三","gender":"MALE"}}}';
+    expect(extractAiActionJson(withBracesInProse).action).toMatchObject({ type: 'preparePatient' });
+
+    const stringAction = JSON.stringify({ reply: '打开', action: JSON.stringify({ type: 'navigate', path: '/patients' }) });
+    expect(extractAiActionJson(stringAction).action).toMatchObject({ type: 'navigate' });
+  });
+
   it('sanitizes stored preferences without losing defaults', () => {
     const parsed = parseAiPreferences({ schemaVersion: 1, hiddenHomeMetrics: ['income', 'bad'], homeShortcuts: ['newPatient'], defaultFilters: { patient: { arrears: true }, assets: { category: 'CBCT' } } });
     expect(parsed.hiddenHomeMetrics).toEqual(['income']);

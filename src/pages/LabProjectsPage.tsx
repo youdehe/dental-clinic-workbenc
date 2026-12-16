@@ -12,7 +12,7 @@ const EMPTY_FORM = {
   name: '', category: '固定修复', aliases: '', defaultUnit: '颗', defaultMaterial: '', description: '', active: true,
 };
 
-export function LabProjectsPage() {
+export function LabProjectsPage({ embedded = false }: { embedded?: boolean }) {
   const { currentUser } = useSession();
   const { toast } = useToast();
   const projects = useLiveQuery(() => db.labProjects.toArray(), [], []) ?? [];
@@ -54,6 +54,7 @@ export function LabProjectsPage() {
 
   const openCreate = () => { setEditing(null); setFormOpen(true); };
   const openEdit = (project: LabProject) => { setEditing(project); setFormOpen(true); };
+  const focusStatus = (next: typeof status) => { setCategory('ALL'); setStatus(next); };
 
   const toggleActive = async (project: LabProject) => {
     if (!currentUser) return;
@@ -76,30 +77,33 @@ export function LabProjectsPage() {
     } finally { setLinking(false); }
   };
 
-  return <div className="page lab-projects-page">
-    <PageHeader
+  return <div className={`lab-projects-page${embedded ? ' is-embedded' : ' page'}`}>
+    {!embedded && <PageHeader
       title="加工项目管理"
       description="统一维护全瓷、活动义齿、钢托支架、种植等加工项目；工厂价目和开单通过项目与别名对接。"
       actions={<Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>新增项目</Button>}
-    />
+    />}
 
     <div className="lab-project-summary">
-      <Card className="lab-project-stat"><span>项目总数</span><strong>{projects.length}</strong><small>含停用项目</small></Card>
-      <Card className="lab-project-stat"><span>启用项目</span><strong>{projects.filter((project) => project.active).length}</strong><small>开单和报价可选</small></Card>
-      <Card className={`lab-project-stat${pendingCount ? ' has-pending' : ''}`}><span>待完善</span><strong>{pendingCount}</strong><small>报价自动建档，需分类</small></Card>
-      <Card className="lab-project-stat"><span>未关联报价</span><strong>{unlinkedPrices}</strong><small>可一键整理，不改价格</small></Card>
+      <button type="button" className={`lab-project-stat${status === 'ALL' ? ' is-active' : ''}`} aria-pressed={status === 'ALL'} onClick={() => focusStatus('ALL')}><span>项目总数</span><strong>{projects.length}</strong><small>含停用项目 · 点击查看全部</small></button>
+      <button type="button" className={`lab-project-stat${status === 'ACTIVE' ? ' is-active' : ''}`} aria-pressed={status === 'ACTIVE'} onClick={() => focusStatus('ACTIVE')}><span>启用项目</span><strong>{projects.filter((project) => project.active).length}</strong><small>开单和报价可选 · 点击筛选</small></button>
+      <button type="button" className={`lab-project-stat${pendingCount ? ' has-pending' : ''}${status === 'PENDING' ? ' is-active' : ''}`} aria-pressed={status === 'PENDING'} onClick={() => focusStatus('PENDING')}><span>待完善</span><strong>{pendingCount}</strong><small>报价自动建档，需分类</small></button>
+      <Card className="lab-project-stat"><span>未关联报价</span><strong>{unlinkedPrices}</strong><small>点击“整理现有报价”关联，不改价格</small></Card>
     </div>
 
     <Card>
       <div className="card-header lab-project-list-head">
         <div>
           <div className="card-title">项目目录</div>
-          <span className="card-extra">改名时旧名称自动保留为别名；停用不删除历史数据</span>
+          <span className="card-extra">改名保留旧名称为别名；停用不影响历史单据和报价</span>
         </div>
-        <Button size="sm" icon={<Link2 size={14} />} loading={linking} onClick={() => void linkPrices()}>整理现有报价</Button>
+        <div className="lab-project-list-actions">
+          <Button size="sm" variant="ghost" icon={<Link2 size={14} />} loading={linking} onClick={() => void linkPrices()}>整理现有报价</Button>
+          <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={openCreate}>新增项目</Button>
+        </div>
       </div>
       <div className="lab-project-filters">
-        <div className="search-input"><Search size={15} /><input className="input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目、品牌、材料或别名" /></div>
+        <div className="search-input"><Search size={15} /><input className="input" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="搜索加工项目" placeholder="搜索项目、品牌、材料或别名" /></div>
         <select className="select" value={category} onChange={(event) => setCategory(event.target.value)} aria-label="项目分类筛选">
           <option value="ALL">全部分类</option>
           {LAB_PROJECT_CATEGORIES.map((value) => <option key={value}>{value}</option>)}
@@ -113,7 +117,7 @@ export function LabProjectsPage() {
         <span>显示 {filtered.length} 项</span>
       </div>
 
-      {pendingCount > 0 && status !== 'PENDING' && <button type="button" className="lab-project-pending-tip" onClick={() => setStatus('PENDING')}>
+      {pendingCount > 0 && status !== 'PENDING' && <button type="button" className="lab-project-pending-tip" onClick={() => focusStatus('PENDING')}>
         <AlertCircle size={15} /><span>有 {pendingCount} 个报价新项目尚未分类，点击筛选“待完善”进行整理。</span>
       </button>}
 

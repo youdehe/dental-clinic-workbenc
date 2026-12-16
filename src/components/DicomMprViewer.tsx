@@ -669,7 +669,8 @@ export function DicomMprViewer({ asset, series, archive, onFallback }: Props) {
       const { element, viewport } = runtime;
       let drag: { x: number; y: number; lower: number; upper: number; action: 'locate' | 'window' | 'pan'; camera: any; world: [number, number, number]; pointerId: number } | undefined;
       let wheelAccumulator = 0;
-      let wheelFrame = 0;
+      let lastWheelAt = 0;
+      let lastWheelStepAt = 0;
       const sync = () => {
         if (disposed || syncingWorldRef.current) return;
         try {
@@ -761,18 +762,26 @@ export function DicomMprViewer({ asset, series, archive, onFallback }: Props) {
       const wheel = (event: WheelEvent) => {
         event.preventDefault();
         setActivePlane(id);
-        // 触控板会产生小步长、高频事件；按累计位移每 60 像素切一层，且不丢弃快速滚轮。
-        wheelAccumulator += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-        if (wheelFrame) return;
-        wheelFrame = requestAnimationFrame(() => {
-          wheelFrame = 0;
-          const steps = Math.trunc(wheelAccumulator / 60);
-          if (!steps) return;
-          wheelAccumulator -= steps * 60;
-          const geometry = geometryRef.current;
-          if (geometry) scrollPlane(id, steps);
-          sync();
-        });
+        const now = performance.now();
+        const delta = event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2 ? event.deltaY * Math.max(element.clientHeight, 1) : event.deltaY;
+        // 停顿后重新累计，避免上次剩余的小幅位移导致下一次滚动误跳。
+        if (now - lastWheelAt > 180) wheelAccumulator = 0;
+        lastWheelAt = now;
+        // 一次滚轮刻度可能拆成多个高频事件；锁定期内的惯性余量直接丢弃，不排队补层。
+        if (now - lastWheelStepAt < 80) {
+          wheelAccumulator = 0;
+          return;
+        }
+        wheelAccumulator += delta;
+        // 普通鼠标一格通常为 120px；达到阈值后每次只走一层，绝不按位移一次跨多层。
+        if (Math.abs(wheelAccumulator) < 100) return;
+        const direction = wheelAccumulator > 0 ? 1 : -1;
+        wheelAccumulator = 0;
+        lastWheelStepAt = now;
+        if (geometryRef.current) scrollPlane(id, direction);
+        sync();
       };
       const context = (event: MouseEvent) => event.preventDefault();
       element.addEventListener('pointerdown', down);
@@ -784,7 +793,6 @@ export function DicomMprViewer({ asset, series, archive, onFallback }: Props) {
       const previousCleanup = (element as any).__clinicCleanupPointer;
       previousCleanup?.();
       (element as any).__clinicCleanupPointer = () => {
-        if (wheelFrame) cancelAnimationFrame(wheelFrame);
         element.removeEventListener('pointerdown', down);
         element.removeEventListener('pointermove', move);
         element.removeEventListener('pointerup', up);
@@ -1080,10 +1088,8 @@ export function DicomMprViewer({ asset, series, archive, onFallback }: Props) {
                 <line className="mpr-rotation-line" x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} />
                 <line
                   className="mpr-line-hit" x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}
-                  onPointerDown={(event) => rotationStarterRef.current?.(planeId, line.target, event)}
-                  onDoubleClick={(event) => { event.stopPropagation(); resetOrientationRef.current?.(line.target); }}
                 >
-                  <title>{`${line.axis} 轴：按住拖动旋转${PLANE_LABELS[line.target].split(' · ')[0]}；双击回正`}</title>
+                  <title>{`${line.axis} 轴：仅拖动末端圆点旋转${PLANE_LABELS[line.target].split(' · ')[0]}`}</title>
                 </line>
                 <text className="mpr-axis-label" x={line.handleX + 12} y={line.handleY - 10}>{line.axis}</text>
                 <circle

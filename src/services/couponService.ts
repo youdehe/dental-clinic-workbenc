@@ -4,9 +4,10 @@ import type {
   MemberDiscountScope, MembershipLevel, Patient, ReceivableItem,
 } from '@/domain/types';
 import { allocateIntegerAmounts } from '@/domain/chargePricing';
+import { hasPermission } from '@/domain/permissions';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 
 export const COUPON_LEVEL_LABELS: Record<MembershipLevel, string> = {
   BASIC: '基础卡', VIP: 'VIP 卡', FAMILY: '家庭卡',
@@ -156,8 +157,7 @@ function coreRuleEqual(before: CouponRuleSnapshot, after: CouponRuleSnapshot): b
 }
 
 export async function saveCouponTemplate(input: CouponTemplateInput, actorId: string): Promise<CouponTemplate> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可维护优惠券。');
+  await requirePermission(actorId, 'action.memberManage', '仅被授权管理会员与优惠券的员工可维护优惠券。');
   const name = input.name.trim();
   if (!name || name.length > 60) throw new BusinessError('COUPON_NAME_INVALID', '优惠券名称需为 1–60 个字符。');
   if (!Number.isInteger(input.perPatientLimit) || input.perPatientLimit < 1 || input.perPatientLimit > 999) {
@@ -215,7 +215,7 @@ export function couponRuleDescription(rule: CouponRuleSnapshot): string {
 
 export async function deleteCouponTemplate(id: string, actorId: string): Promise<void> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可删除优惠券。');
+  if (!hasPermission(actor, 'action.memberManage')) throw new BusinessError('FORBIDDEN', '仅被授权管理会员与优惠券的员工可删除优惠券。');
   await db.transaction('rw', [db.couponTemplates, db.couponInstances, db.outbox, db.auditEvents], async () => {
     const before = await db.couponTemplates.get(id);
     if (!before || before.deletedAt) throw new BusinessError('COUPON_NOT_FOUND', '优惠券不存在。');
@@ -440,7 +440,7 @@ export async function grantCouponsManually(input: {
   actorId: string;
 }): Promise<{ issued: number; patients: number; skipped: Array<{ patientId: string; name: string; reason: string }> }> {
   const actor = await requireActor(input.actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可手动发放优惠券。');
+  if (!hasPermission(actor, 'action.memberManage')) throw new BusinessError('FORBIDDEN', '仅被授权管理会员与优惠券的员工可手动发放优惠券。');
   const reason = input.reason.trim();
   if (reason.length < 2 || reason.length > 200) throw new BusinessError('COUPON_GRANT_REASON_REQUIRED', '请填写 2–200 字的发放原因。');
   const recipients = await findCouponRecipients(input.filter);
@@ -486,7 +486,7 @@ export interface CouponGrantRuleInput {
 
 export async function saveCouponGrantRule(input: CouponGrantRuleInput, actorId: string): Promise<CouponGrantRule> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可维护自动发券规则。');
+  if (!hasPermission(actor, 'action.memberManage')) throw new BusinessError('FORBIDDEN', '仅被授权管理会员与优惠券的员工可维护自动发券规则。');
   const name = input.name.trim();
   if (!name || name.length > 60) throw new BusinessError('GRANT_RULE_NAME_INVALID', '规则名称需为 1–60 个字符。');
   const template = await db.couponTemplates.get(input.templateId);
@@ -532,7 +532,7 @@ export async function saveCouponGrantRule(input: CouponGrantRuleInput, actorId: 
 
 export async function deleteCouponGrantRule(id: string, actorId: string): Promise<void> {
   const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可删除自动规则。');
+  if (!hasPermission(actor, 'action.memberManage')) throw new BusinessError('FORBIDDEN', '仅被授权管理会员与优惠券的员工可删除自动规则。');
   const before = await db.couponGrantRules.get(id);
   if (!before) return;
   await db.couponGrantRules.delete(id);

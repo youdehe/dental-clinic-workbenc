@@ -25,7 +25,8 @@ const STYLE_IDEAS = ['清爽青绿，适合长时间门诊', '温暖米白与墨
 
 export function AiSettingsPage() {
   const navigate = useNavigate();
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.aiAdmin');
   const { toast } = useToast();
   const { previewTheme, setPreviewTheme } = useAiThemePreview();
   const overview = useLiveQuery<AiThemeOverview | null>(async () => {

@@ -24,6 +24,9 @@
 | @cornerstonejs/metadata | 5.29.5 | MIT | OHIF | DICOM 元数据 |
 | three | 0.171.0 | MIT | three.js authors（mrdoob 及贡献者） | 三维网格渲染 |
 | xlsx（SheetJS Community Edition） | 0.18.5 | Apache-2.0 | SheetJS LLC | Excel 读写、旧系统数据导入 |
+| pdfjs-dist（PDF.js） | 4.10.38 | Apache-2.0 | Mozilla 及 PDF.js 贡献者 | 可复制文字 PDF 的本地正文提取与页面渲染 |
+| tesseract.js | 6.0.1 | Apache-2.0 | Tesseract.js 贡献者 | 扫描版同意书的本地 OCR |
+| @tesseract.js-data/chi_sim | 1.0.0（模型 4.0.0） | Apache-2.0 | Tesseract OCR 项目及语言数据贡献者 | 简体中文识别模型 |
 | dayjs | 1.11.23 | MIT | iamkun | 日期时间处理 |
 | fflate | 0.8.4 | MIT | Arjun Barrett | ZIP / 压缩流处理 |
 | lucide-react | 0.468.0 | ISC | Lucide Contributors | 图标库 |
@@ -84,6 +87,14 @@ You may obtain a copy of the License at
 
     http://www.apache.org/licenses/LICENSE-2.0
 ```
+
+### PDF.js
+
+PDF.js 由 Mozilla 及贡献者以 Apache License 2.0 发布，版权与完整许可声明见 `node_modules/pdfjs-dist/LICENSE`。
+
+### Tesseract.js / 中文语言数据
+
+Tesseract.js、tesseract.js-core 与简体中文 traineddata 按 Apache License 2.0 分发；完整版权和许可见各依赖 `LICENSE` 文件，OCR Worker、WASM 与语言模型同时随 `public/ocr` 本地资源保留。
 
 ### TypeScript / fake-indexeddb
 

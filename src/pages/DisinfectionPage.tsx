@@ -302,7 +302,8 @@ function MonitoringDevicesView({ devices, monitoring, cycles, users, onNewDevice
   onNewDevice: () => void; onEditDevice: (device: DisinfectionDevice) => void; onNewMonitoring: () => void;
   onEditMonitoring: (item: DisinfectionMonitoring) => void; onOpenCycle: (cycle: DisinfectionCycle) => void; onImport: () => void; initialMonitoringId?: string;
 }) {
-  const { isAdmin, currentUser } = useSession();
+  const { can, currentUser } = useSession();
+  const isAdmin = can('action.disinfectionDeviceManage');
   const { toast } = useToast();
   const [detailMonitoring, setDetailMonitoring] = useState<DisinfectionMonitoring>();
   const [tab, setTab] = useState<'monitoring' | 'devices'>('monitoring');

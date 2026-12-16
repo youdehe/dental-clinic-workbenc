@@ -40,7 +40,7 @@ function patientSearch(patient: Patient, keyword: string): boolean {
 
 export default function MembersPage() {
   const navigate = useNavigate();
-  const { currentUser } = useSession();
+  const { currentUser, can } = useSession();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [cards, setCards] = useState<Membership[]>([]);
   const [accounts, setAccounts] = useState<MemberAccount[]>([]);
@@ -130,7 +130,7 @@ export default function MembersPage() {
   }, [rows, accounts, ledger]);
 
   const selected = rows.find((row) => row.patient.id === selectedId)?.patient;
-  const isAdmin = currentUser?.role === 'ADMIN';
+  const isAdmin = can('action.memberManage');
   const discountActive = settings && MEMBERSHIP_LEVELS.some((level) => settings.levels[level].discountPercent < 100);
 
   return <div className="page members-page">

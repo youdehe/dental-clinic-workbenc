@@ -10,14 +10,18 @@ import type {
   InventoryItem,
   InventoryBatch,
   InventoryMovement,
+  InventoryRecognitionRule,
   MaterialCatalogItem,
   LabOrder,
   LabProgressEvent,
   LabFactory,
   LabFactoryPrice,
+  LabReconciliation,
   LabProject,
   Patient,
   PatientTag,
+  FamilyRelationType,
+  PatientFamilyRelation,
   PeriodontalExam,
   Report,
   ReportVersion,
@@ -31,6 +35,10 @@ import type {
   RecordPhraseDirectory,
   ConsentTemplate,
   TreatmentItem,
+  TechnicalRegionalPrice,
+  TechnicalPriceBatch,
+  OfficialPriceNotice,
+  TechnicalPriceSyncState,
   RecordTemplateType,
   Consultation,
   ChargeCategory,
@@ -59,6 +67,7 @@ import type {
 } from '@/domain/disinfection';
 import type { RoutineTask, RoutineTaskTemplate, RoutineTraining } from '@/domain/routine';
 import type { TaxPeriodInput, TaxPolicy, TaxProfile } from '@/domain/taxAnalysis';
+import type { FunctionalModule, IntegrationDataSource, IntegrationIngestRun } from '@/domain/integration';
 
 export interface FileBlob {
   id: string;
@@ -73,6 +82,8 @@ export class ClinicDatabase extends Dexie {
   users!: EntityTable<User, 'id'>;
   patients!: EntityTable<Patient, 'id'>;
   patientTags!: EntityTable<PatientTag, 'id'>;
+  familyRelationTypes!: EntityTable<FamilyRelationType, 'id'>;
+  familyRelations!: EntityTable<PatientFamilyRelation, 'id'>;
   encounters!: EntityTable<Encounter, 'id'>;
   oralExams!: EntityTable<OralExam, 'id'>;
   exams!: EntityTable<PeriodontalExam, 'id'>;
@@ -87,6 +98,7 @@ export class ClinicDatabase extends Dexie {
   materialCatalog!: EntityTable<MaterialCatalogItem, 'id'>;
   inventoryMovements!: EntityTable<InventoryMovement, 'id'>;
   inventoryBatches!: EntityTable<InventoryBatch, 'id'>;
+  inventoryRecognitionRules!: EntityTable<InventoryRecognitionRule, 'id'>;
   receivables!: EntityTable<Receivable, 'id'>;
   receivableSubmissions!: EntityTable<ReceivableSubmission, 'id'>;
   memberships!: EntityTable<Membership, 'id'>;
@@ -114,12 +126,20 @@ export class ClinicDatabase extends Dexie {
   disinfectionPacks!: EntityTable<DisinfectionPack, 'id'>;
   disinfectionUsages!: EntityTable<DisinfectionUsage, 'id'>;
   disinfectionImports!: EntityTable<DisinfectionImport, 'id'>;
+  integrationDataSources!: EntityTable<IntegrationDataSource, 'id'>;
+  integrationIngestRuns!: EntityTable<IntegrationIngestRun, 'id'>;
+  functionalModules!: EntityTable<FunctionalModule, 'id'>;
   labOrders!: EntityTable<LabOrder, 'id'>;
   labProjects!: EntityTable<LabProject, 'id'>;
   labFactoryPrices!: EntityTable<LabFactoryPrice, 'id'>;
+  labReconciliations!: EntityTable<LabReconciliation, 'id'>;
   labProgressEvents!: EntityTable<LabProgressEvent, 'id'>;
   labFactories!: EntityTable<LabFactory, 'id'>;
   treatmentItems!: EntityTable<TreatmentItem, 'id'>;
+  technicalRegionalPrices!: EntityTable<TechnicalRegionalPrice, 'id'>;
+  technicalPriceBatches!: EntityTable<TechnicalPriceBatch, 'id'>;
+  officialPriceNotices!: EntityTable<OfficialPriceNotice, 'id'>;
+  technicalPriceSyncStates!: EntityTable<TechnicalPriceSyncState, 'id'>;
   chargeCategories!: EntityTable<ChargeCategory, 'id'>;
   chargePackages!: EntityTable<ChargePackage, 'id'>;
   chargeMethods!: EntityTable<ChargeMethod, 'id'>;
@@ -303,6 +323,39 @@ export class ClinicDatabase extends Dexie {
       disinfectionPacks: 'id, packNo, cycleId, deviceId, status, packedAt, expiresAt, [cycleId+status], [tenantId+clinicId]',
       disinfectionUsages: 'id, packId, cycleId, deviceId, patientId, encounterId, usedAt, status, [patientId+usedAt], [encounterId+usedAt], [packId+status], [tenantId+clinicId]',
       disinfectionImports: 'id, fileName, sha256, adapterId, deviceId, status, importedById, createdAt, [adapterId+createdAt], [tenantId+clinicId]',
+    });
+    // v29：按月、按加工厂保存账单核对行与差异处理；不回写加工单状态或财务流水。
+    this.version(29).stores({
+      labReconciliations: 'id, period, factoryName, status, confirmedAt, [period+factoryName], [tenantId+clinicId]',
+    });
+    // v30：可维护的功能入口、本地/网络数据源及离店自动读取记录；不预置空壳模块或虚假连接状态。
+    this.version(30).stores({
+      integrationDataSources: 'id, provider, kind, enabled, autoReadOnLeave, updatedAt, [tenantId+clinicId]',
+      integrationIngestRuns: 'id, sourceId, encounterId, patientId, status, trigger, startedAt, &[sourceId+idempotencyKey], [encounterId+sourceId], [tenantId+clinicId]',
+      functionalModules: 'id, enabled, sortOrder, updatedAt, [tenantId+clinicId]',
+    });
+    // v31：照片识别的材料别名与字段修正记忆；只保存文本与档案引用，不保存照片。
+    this.version(31).stores({
+      inventoryRecognitionRules: 'id, sourceKey, kind, itemId, materialId, lastMatchedAt, [tenantId+clinicId]',
+    });
+    // v32：地区技术参考价、导入批次、官方通知与同步状态；与门诊当前售价及历史账单分离。
+    this.version(32).stores({
+      technicalRegionalPrices: 'id, regionId, treatmentItemId, referencePriceVersion, [regionId+treatmentItemId], [tenantId+clinicId]',
+      technicalPriceBatches: 'id, regionId, version, importedAt, [regionId+version], [tenantId+clinicId]',
+      officialPriceNotices: 'id, regionId, sourceKey, publishedAt, readAt, [regionId+sourceKey], [tenantId+clinicId]',
+      technicalPriceSyncStates: 'id, regionId, [regionId+updatedAt], [tenantId+clinicId]',
+    });
+    // v33：地区参考价、通知来源键及同步状态增加数据库唯一约束，防止并发重复写入。
+    this.version(33).stores({
+      technicalRegionalPrices: 'id, regionId, treatmentItemId, referencePriceVersion, &[regionId+treatmentItemId], [tenantId+clinicId]',
+      technicalPriceBatches: 'id, regionId, version, importedAt, &[regionId+version], [tenantId+clinicId]',
+      officialPriceNotices: 'id, regionId, sourceKey, publishedAt, readAt, &[regionId+sourceKey], [tenantId+clinicId]',
+      technicalPriceSyncStates: 'id, &regionId, [regionId+updatedAt], [tenantId+clinicId]',
+    });
+    // v34：患者亲友绑定与可维护的双向称谓；只新增表，不改动患者档案及病历数据。
+    this.version(34).stores({
+      familyRelationTypes: 'id, name, active, sortOrder, [tenantId+clinicId]',
+      familyRelations: 'id, patientId, relativePatientId, relationTypeId, updatedAt, [patientId+relativePatientId], [tenantId+clinicId]',
     });
   }
 }

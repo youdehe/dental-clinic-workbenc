@@ -5,7 +5,7 @@ import type {
 import { formatMoneyFen, saveFinanceTransaction } from './financeService';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 import { issueCouponInstances, normalizeScope } from './couponService';
 
 export const MEMBER_SETTINGS_ID = 'member-settings-default';
@@ -248,8 +248,7 @@ export async function saveMembership(input: SaveMembershipInput, actorId: string
 }
 
 export async function cancelMembership(membershipId: string, reason: string, actorId: string): Promise<Membership> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可取消会员卡；已收卡费退款请在财务流水中另行核对。');
+  await requirePermission(actorId, 'action.memberManage', '当前员工没有取消会员卡的权限；已收卡费退款请在财务流水中另行核对。');
   const cancelReason = reason.trim();
   if (!cancelReason) throw new BusinessError('CANCEL_REASON_REQUIRED', '请填写取消原因。');
   return db.transaction('rw', [db.memberships, db.outbox, db.auditEvents], async () => {
@@ -292,8 +291,7 @@ function percent(value: number, label: string): number {
 }
 
 export async function saveMemberSettings(input: MemberSettingsInput, actorId: string): Promise<MemberSettings> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可修改会员等级与积分规则。');
+  await requirePermission(actorId, 'action.memberManage', '仅被授权管理会员的员工可修改会员等级与积分规则。');
   if (!Number.isFinite(input.pointsPerYuan) || input.pointsPerYuan < 0 || input.pointsPerYuan > 100 || Math.round(input.pointsPerYuan * 10) !== input.pointsPerYuan * 10) {
     throw new BusinessError('POINTS_RATE_INVALID', '每元积分需为 0–100 之间、最多一位小数的数值。');
   }
@@ -353,8 +351,7 @@ export interface SaveMemberPlanInput {
 }
 
 export async function saveMemberPlan(input: SaveMemberPlanInput, actorId: string): Promise<MemberPlan> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可维护会员套餐。');
+  await requirePermission(actorId, 'action.memberManage', '仅被授权管理会员的员工可维护会员套餐。');
   const name = input.name.trim();
   if (!name || name.length > 60) throw new BusinessError('MEMBER_PLAN_NAME_INVALID', '套餐名称需为 1–60 个字符。');
   if (!MEMBERSHIP_LEVELS.includes(input.level)) throw new BusinessError('MEMBERSHIP_LEVEL_INVALID', '会员等级无效。');
@@ -423,8 +420,7 @@ export async function saveMemberPlan(input: SaveMemberPlanInput, actorId: string
 }
 
 export async function deleteMemberPlan(id: string, actorId: string): Promise<void> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可删除会员套餐。');
+  await requirePermission(actorId, 'action.memberManage', '当前员工无权删除会员套餐。');
   await db.transaction('rw', [db.memberPlans, db.memberships, db.outbox, db.auditEvents], async () => {
     const before = await db.memberPlans.get(id);
     if (!before || before.deletedAt) throw new BusinessError('MEMBER_PLAN_NOT_FOUND', '会员套餐不存在。');
@@ -443,7 +439,5 @@ export async function deleteMemberPlan(id: string, actorId: string): Promise<voi
 }
 
 export async function actorIsAdmin(actorId: string): Promise<User> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可执行此操作。');
-  return actor;
+  return requirePermission(actorId, 'action.memberManage', '当前员工没有会员资金、积分或整批冲正的管理权限。');
 }

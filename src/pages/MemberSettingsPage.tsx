@@ -52,7 +52,8 @@ function discountText(percent: number): string {
 }
 
 export function MemberSettingsPage() {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.memberManage');
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') === 'coupons' ? 'coupons' : 'plans';
   const { toast } = useToast();

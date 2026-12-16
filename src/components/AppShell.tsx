@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, BarChart3, Boxes, Building2, CalendarCheck2, CalendarClock, CalendarDays, CalendarRange, ClipboardCheck,
   ClipboardList, Database, Factory, FileCheck2, FileText, FolderOpen, Images, Layers, LayoutDashboard, ListChecks, Package, PackageCheck, ReceiptText,
-  Search, Settings, ShieldCheck, UserCog, UsersRound, Tag, Trophy, ArrowUpRight, ChevronDown, ChevronRight, ChartNoAxesCombined, ListTodo,
+  Search, Settings, ShieldCheck, Stethoscope, UserCog, UsersRound, Tag, Trophy, ArrowUpRight, ChevronDown, ChevronRight, ChartNoAxesCombined, ListTodo,
   WalletCards, Warehouse, Bell, CircleHelp, UserPlus, Minus, Plus, Smartphone, RefreshCw, AlertTriangle, CreditCard, Blocks, Sparkles, Globe2, Thermometer,
   PhoneCall, CheckCheck,
 } from 'lucide-react';
@@ -11,6 +11,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { CLINIC_ID, db } from '@/data/db';
 import { buildLabProgressNotices, filterUnreadLabNotices, formatFactoryPhone, labOrderTargetPath, nextReadStateAfterOpening, type LabNoticeReadState, type LabProgressNotice } from '@/services/labNotificationService';
 import { ROLE_LABELS, GENDER_LABELS } from '@/domain/labels';
+import { permissionForPath } from '@/domain/permissions';
 import { useSession } from '@/services/session';
 import { DEFAULT_EXPIRY_WARN_DAYS, daysToExpiry } from '@/services/inventoryService';
 import { routineTaskState } from '@/services/routineService';
@@ -46,6 +47,8 @@ interface NavItem {
   path: string;
   countKey?: string;
   aliases?: string[];
+  /** 三级导航；仅在所属分组展开时显示。 */
+  children?: NavItem[];
 }
 
 interface NavGroup {
@@ -67,16 +70,9 @@ const GROUPS: NavGroup[] = [
     items: [{ label: '预约看板', path: '/appointments' }],
   },
   {
-    id: 'patient', label: '患者与就诊', shortLabel: '患者', icon: <UsersRound size={20} />, basePath: '/patients',
-    aliases: ['/encounters', '/follow-ups', '/reports', '/members', '/assets'],
-    items: [
-      { label: '患者中心', path: '/patients' },
-      { label: '会员中心', path: '/members' },
-      { label: '就诊记录', path: '/encounters' },
-      { label: '随访与提醒', path: '/follow-ups' },
-      { label: '影像管理', path: '/assets' },
-      { label: '报告与沟通', path: '/reports' },
-    ],
+    id: 'patients', label: '患者', shortLabel: '患者', icon: <UsersRound size={20} />, basePath: '/patients',
+    aliases: ['/perio'],
+    items: [{ label: '患者中心', path: '/patients', aliases: ['/perio'] }],
   },
   {
     id: 'lab', label: '技加工', shortLabel: '技加工', icon: <Factory size={20} />, basePath: '/lab',
@@ -85,6 +81,7 @@ const GROUPS: NavGroup[] = [
       { label: '加工厂档案', path: '/lab/factories' },
       { label: '加工任务统计', path: '/lab/tasks' },
       { label: '项目与成本', path: '/lab/resources', aliases: ['/lab/costs', '/lab/projects'] },
+      { label: '月度核对', path: '/lab/reconciliation' },
     ],
   },
   {
@@ -117,7 +114,16 @@ const GROUPS: NavGroup[] = [
         items: [
           { label: '运营概览', path: '/analytics' },
           { label: '绩效', path: '/performance' },
-          { label: '财务分析', path: '/finance' },
+          {
+            label: '财务分析', path: '/finance/overview', aliases: ['/finance'],
+            children: [
+              { label: '财务总览', path: '/finance/overview', aliases: ['/finance?view=overview'] },
+              { label: '现金流量表', path: '/finance/cashflow' },
+              { label: '资产负债分析', path: '/finance/balance' },
+              { label: '财税分析', path: '/finance/tax' },
+              { label: '收支流水', path: '/finance/ledger' },
+            ],
+          },
           { label: '运营支出', path: '/expenses' },
           { label: '指标与口径', path: '/metrics' },
         ],
@@ -137,21 +143,36 @@ const GROUPS: NavGroup[] = [
   },
   {
     id: 'management', label: '设置', shortLabel: '设置', icon: <Settings size={20} />, basePath: '/management/clinic',
-    aliases: ['/management', '/management/hr', '/management/practice', '/management/records', '/management/tags', '/management/consents', '/management/integrations', '/management/imaging-ai', '/management/data', '/management/assets', '/management/security', '/management/charge-items', '/management/members', '/data', '/audit', '/settings'],
-    items: [
-      { label: '诊所信息', path: '/management/clinic', aliases: ['/settings'] },
+    aliases: ['/management', '/management/hr', '/management/practice', '/management/records', '/management/tags', '/management/consents', '/management/integrations', '/management/imaging-ai', '/management/data', '/management/assets', '/management/security', '/management/charge-items', '/management/members', '/members', '/encounters', '/follow-ups', '/assets', '/reports', '/data', '/audit', '/settings'],
+    items: [],
+    sections: [
+      {
+        id: 'management-patient', label: '患者与就诊', icon: <UsersRound size={15} />,
+        items: [
+          { label: '会员中心', path: '/members' },
+          { label: '就诊记录', path: '/encounters' },
+          { label: '随访与提醒', path: '/follow-ups' },
+          { label: '影像管理', path: '/assets', aliases: ['/management/assets'] },
+          { label: '报告与沟通', path: '/reports' },
+        ],
+      },
+      {
+        id: 'management-system', label: '系统设置', icon: <Settings size={15} />,
+        items: [
+      { label: '诊所信息', path: '/management/clinic', aliases: ['/settings', '/management/practice'] },
       { label: '人事管理', path: '/management/hr' },
-      { label: '诊所管理', path: '/management/practice' },
       { label: '收费项目', path: '/management/charge-items' },
       { label: '会员管理', path: '/management/members' },
       { label: '病历设置', path: '/management/records' },
-      { label: '影像管理', path: '/management/assets' },
+      { label: '病例展示', path: '/management/cases' },
       { label: '影像 AI 分析', path: '/management/imaging-ai' },
       { label: '知情同意书', path: '/management/consents' },
       { label: '标签管理', path: '/management/tags' },
       { label: '模块与集成', path: '/management/integrations' },
       { label: '数据管理', path: '/management/data', aliases: ['/data'] },
-      { label: '安全管理', path: '/management/security', aliases: ['/audit'] },
+          { label: '安全管理', path: '/management/security', aliases: ['/audit'] },
+        ],
+      },
     ],
   },
 ];
@@ -160,7 +181,7 @@ const PRIMARY_NAV: Array<{ id: string; label: string; icon: React.ReactNode; pat
   { id: 'today', label: '工作台', icon: <LayoutDashboard size={18} />, path: '/today', match: ['/today'] },
   { id: 'schedule', label: '排班', icon: <CalendarClock size={18} />, path: '/schedule', match: ['/schedule'] },
   { id: 'appointments', label: '预约', icon: <CalendarRange size={18} />, path: '/appointments', match: ['/appointments'] },
-  { id: 'patients', label: '患者', icon: <UsersRound size={18} />, path: '/patients', match: ['/patients', '/members', '/encounters', '/follow-ups', '/perio', '/assets', '/reports'] },
+  { id: 'patients', label: '患者', icon: <UsersRound size={18} />, path: '/patients', match: ['/patients', '/perio'] },
   { id: 'inventory', label: '库房', icon: <Package size={18} />, path: '/inventory', match: ['/inventory'], badge: 'inventory' },
   { id: 'disinfection', label: '消毒', icon: <ShieldCheck size={18} />, path: '/disinfection', match: ['/disinfection'] },
   { id: 'analytics', label: '运营', icon: <BarChart3 size={18} />, path: '/analytics', match: ['/analytics', '/metrics', '/finance', '/expenses', '/performance', '/online-ops', '/routine'] },
@@ -187,7 +208,9 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
   '/lab/factories': <Building2 size={15} />,
   '/lab/tasks': <ListChecks size={15} />,
   '/lab/resources': <Boxes size={15} />,
+  '/lab/reconciliation': <ClipboardCheck size={15} />,
   '/finance': <ReceiptText size={15} />,
+  '/finance/overview': <ReceiptText size={15} />,
   '/expenses': <ArrowUpRight size={15} />,
   '/performance': <Trophy size={15} />,
   '/online-ops': <Globe2 size={15} />,
@@ -209,6 +232,7 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
   '/disinfection/packs': <PackageCheck size={15} />,
   '/disinfection/reports': <FileCheck2 size={15} />,
   '/management/records': <FileText size={15} />,
+  '/management/cases': <Stethoscope size={15} />,
   '/management/consents': <FileCheck2 size={15} />,
   '/management/tags': <Tag size={15} />,
   '/management/integrations': <Blocks size={15} />,
@@ -220,7 +244,7 @@ const ITEM_ICONS: Record<string, React.ReactNode> = {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { currentUser, users, setCurrentUserId, isAdmin } = useSession();
+  const { currentUser, users, setCurrentUserId, can } = useSession();
   const { toast } = useToast();
   const desktopApi = (window as unknown as { clinicDesktop?: DesktopBridge }).clinicDesktop;
   const [syncing, setSyncing] = useState(false);
@@ -240,6 +264,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pendingReports = useLiveQuery(() => db.reports.filter((r) => r.status === 'IN_REVIEW').count(), [], 0);
   const pendingAssets = useLiveQuery(() => db.assets.filter((a) => a.status === 'NEEDS_MATCH' && !a.deletedAt).count(), [], 0);
   const dueFollowUps = useLiveQuery(() => db.followUps.filter((f) => ['PENDING', 'OVERDUE'].includes(f.status)).count(), [], 0);
+  const financeTransactionCount = useLiveQuery(() => db.financeTransactions.count(), [], 0);
   const routineTasksForAlerts = useLiveQuery(() => db.routineTasks.toArray(), [], []);
   const routineToday = todayLocal();
   const routineOverdueCount = routineTasksForAlerts.filter((task) => routineTaskState(task, routineToday) === 'OVERDUE').length;
@@ -317,22 +342,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
   const pathMatches = (prefix: string) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`);
   const activeGroup = GROUPS.find((group) => [group.basePath, ...(group.aliases ?? [])].some(pathMatches)) ?? GROUPS[0];
+  const canAccessPath = (path: string) => {
+    const permission = permissionForPath(path);
+    return !permission || can(permission);
+  };
+  const firstAccessiblePathForGroup = (group: NavGroup): string | null => [
+    group.basePath,
+    ...group.items.flatMap((item) => [item.path, ...(item.children?.map((child) => child.path) ?? [])]),
+    ...(group.sections ?? []).flatMap((section) => section.items.flatMap((item) => [item.path, ...(item.children?.map((child) => child.path) ?? [])])),
+  ].find((path) => canAccessPath(path)) ?? null;
+  const canAccessNavGroup = (group: NavGroup) => !!firstAccessiblePathForGroup(group);
+  const canViewPatients = can('module.patients');
   const isToday = pathMatches('/today');
   const isPatientList = location.pathname === '/patients';
   const isPatientProfile = /^\/patients\/[^/]+/.test(location.pathname);
-  const activePrimary = PRIMARY_NAV.find((item) => item.match.some(pathMatches))?.id ?? 'today';
-  const patientSubnavItems = GROUPS.find((group) => group.id === 'patient')!.items;
-  const subnavItems = activePrimary === 'patients'
-    ? patientSubnavItems
-    : activeGroup.sections?.flatMap((section) => section.items) ?? activeGroup.items;
+  const activePrimary = activeGroup.id === 'management'
+    ? 'management'
+    : PRIMARY_NAV.find((item) => item.match.some(pathMatches))?.id ?? 'today';
+  const subnavItems = (activeGroup.sections?.flatMap((section) => section.items) ?? activeGroup.items).filter((item) => canAccessPath(item.path));
+  const accessibleSubnavPaths = subnavItems.flatMap((item) => [item.path, ...(item.aliases ?? []), ...(item.children?.flatMap((child) => [child.path, ...(child.aliases ?? [])]) ?? [])]);
+  const hasExactMenuMatch = accessibleSubnavPaths.includes(location.pathname);
   const hasVerticalSubnav = ['analysis', 'management', 'lab', 'inventory', 'disinfection'].includes(activeGroup.id) && subnavItems.length > 1;
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({ 'analysis-data': true, 'analysis-work': true });
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('clinic.analysisNavSections') ?? '{}') as Record<string, boolean>;
+      return { 'analysis-data': true, 'analysis-work': true, ...saved };
+    } catch { return { 'analysis-data': true, 'analysis-work': true }; }
+  });
+  const [collapsedNavParents, setCollapsedNavParents] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('clinic.analysisNavParents') ?? '{}') as Record<string, boolean>;
+    } catch { return {}; }
+  });
+  const toggleNavSection = (id: string) => {
+    setExpandedSections((previous) => {
+      const next = { ...previous, [id]: previous[id] === false };
+      try { localStorage.setItem('clinic.analysisNavSections', JSON.stringify(next)); } catch { /* 存储不可用时仅保留本次会话 */ }
+      return next;
+    });
+  };
+  const toggleNavParent = (path: string) => {
+    setCollapsedNavParents((previous) => {
+      const next = { ...previous, [path]: !previous[path] };
+      try { localStorage.setItem('clinic.analysisNavParents', JSON.stringify(next)); } catch { /* 存储不可用时仅保留本次会话 */ }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!activeGroup.sections) return;
     const activeSection = activeGroup.sections.find((section) => section.items.some((item) => {
-      const paths = [item.path, ...(item.aliases ?? [])];
-      return paths.includes(location.pathname) || paths.some((path) => pathMatches(path));
+      const paths = [item.path, ...(item.aliases ?? []), ...(item.children?.flatMap((child) => [child.path, ...(child.aliases ?? [])]) ?? [])];
+      return paths.includes(location.pathname) || paths.some((path) => !path.includes('?') && pathMatches(path));
     }));
     if (activeSection) {
       setExpandedSections((previous) => previous[activeSection.id] === false
@@ -340,6 +401,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         : previous);
     }
   }, [location.pathname, activeGroup]);
+
+  useEffect(() => {
+    if (!location.pathname.startsWith('/finance')) return;
+    setCollapsedNavParents((previous) => {
+      if (!previous['/finance/overview']) return previous;
+      const next = { ...previous, '/finance/overview': false };
+      try { localStorage.setItem('clinic.analysisNavParents', JSON.stringify(next)); } catch { /* 仅本次会话展开 */ }
+      return next;
+    });
+  }, [location.pathname]);
 
   useEffect(() => {
     setSearch('');
@@ -350,14 +421,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // 搜索框下拉：按姓名 / 病历号 / 手机号实时匹配在册患者。
   const searchKeyword = search.trim().toLowerCase();
   const matchedPatients = useLiveQuery(async () => {
-    if (!searchKeyword) return [] as Patient[];
+    if (!canViewPatients || !searchKeyword) return [] as Patient[];
     const items = await db.patients.filter((patient) => !patient.deletedAt && patient.status !== 'MERGED' && (
       (patient.name ?? '').toLowerCase().includes(searchKeyword) ||
       (patient.chartNo ?? '').toLowerCase().includes(searchKeyword) ||
       (patient.phone ?? '').includes(searchKeyword)
     )).toArray();
     return items.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-  }, [searchKeyword], [] as Patient[]) ?? [];
+  }, [searchKeyword, canViewPatients], [] as Patient[]) ?? [];
 
   useEffect(() => {
     if (!searchFocused) return;
@@ -456,7 +527,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const groupBadge = (id: string) => {
-    if (id === 'patient') return dueFollowUps;
     if (id === 'inventory') return lowStockCount;
     if (id === 'lab') return activeLabOrders;
     return 0;
@@ -475,6 +545,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const submitSearch = (event: React.FormEvent) => {
     event.preventDefault();
+    if (!canViewPatients) return;
     const query = search.trim();
     if (!query) {
       navigate('/patients');
@@ -492,8 +563,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="brand-sub">CLINIC OS</div>
         </div>
         <div className="primary-nav-items">
-          {PRIMARY_NAV.filter((item) => !item.adminOnly || isAdmin).map((item) => {
+          {PRIMARY_NAV.filter((item) => {
+            const group = GROUPS.find((candidate) => candidate.id === item.id);
+            return group ? canAccessNavGroup(group) : !!item.path && canAccessPath(item.path);
+          }).map((item) => {
+            const group = GROUPS.find((candidate) => candidate.id === item.id);
             const active = activePrimary === item.id;
+            const targetPath = group ? firstAccessiblePathForGroup(group) : item.path;
             const badge = item.badge === 'inventory' ? lowStockCount : item.badge === 'lab' ? activeLabOrders : 0;
             if (!item.path) {
               return <button key={item.id} type="button" className="primary-nav-item unavailable" disabled title={`${item.label}未接入当前本地工作台`}>
@@ -504,7 +580,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 key={item.id}
                 className={`primary-nav-item ${active ? 'active' : ''}`}
-                onClick={() => navigate(item.path!)}
+                onClick={() => navigate(targetPath!)}
                 title={item.label}
                 aria-current={active ? 'page' : undefined}
               >
@@ -516,10 +592,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </div>
         <div className="primary-nav-bottom">
-          <button className="primary-nav-item menu-search-button" onClick={() => { navigate('/patients'); window.setTimeout(() => document.querySelector<HTMLInputElement>('.patient-list-search input')?.focus(), 120); }}>
+          <button className="primary-nav-item menu-search-button" disabled={!canViewPatients} onClick={() => { navigate('/patients'); window.setTimeout(() => document.querySelector<HTMLInputElement>('.patient-list-search input')?.focus(), 120); }}>
             <Search size={19} /><span>搜索菜单</span>
           </button>
-          <button className="primary-nav-item local-security-button" onClick={() => navigate('/management/data')} title="数据仅保存在本机，前往备份与迁移">
+          <button className="primary-nav-item local-security-button" disabled={!can('module.dataSettings')} onClick={() => navigate('/management/data')} title={can('module.dataSettings') ? '数据仅保存在本机，前往备份与迁移' : '当前员工无数据管理权限'}>
             <ShieldCheck size={17} /><span>本地安全</span>
           </button>
         </div>
@@ -536,7 +612,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
           <div className="topbar-search-actions">
-            <form className="global-search" role="search" onSubmit={submitSearch} ref={searchWrapRef}>
+            <form className={`global-search${canViewPatients ? '' : ' is-disabled'}`} role="search" onSubmit={submitSearch} ref={searchWrapRef}>
               <Search size={18} />
               <input
                 value={search}
@@ -548,7 +624,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     event.currentTarget.blur();
                   }
                 }}
-                placeholder="搜索姓名/病历号/手机号/拼音"
+                placeholder={canViewPatients ? '搜索姓名/病历号/手机号/拼音' : '当前员工无患者查询权限'}
+                disabled={!canViewPatients}
                 aria-label="全局搜索患者"
                 aria-expanded={searchFocused && !!searchKeyword}
                 autoComplete="off"
@@ -591,7 +668,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </form>
-            <Button variant="secondary" size="sm" className="topbar-new-patient" icon={<UserPlus size={16} />} onClick={() => setPatientFormOpen(true)}>新建患者</Button>
+            <Button variant="secondary" size="sm" className="topbar-new-patient" icon={<UserPlus size={16} />} disabled={!canViewPatients} title={canViewPatients ? '新建患者' : '当前员工没有患者中心访问权限'} onClick={() => setPatientFormOpen(true)}>新建患者</Button>
           </div>
           <div className="topbar-right">
             {desktopApi && (
@@ -611,9 +688,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {syncing && syncDetail && <div id="desktop-sync-detail" className="topbar-sync-detail" role="status">{syncDetail}</div>}
               </div>
             )}
-            <AiAssistant />
-            <button type="button" className="topbar-text-action topbar-help" aria-label="帮助中心" title="指标与口径" onClick={() => navigate('/metrics')}><CircleHelp size={21} /><span>帮助中心</span></button>
-            <button type="button" className="topbar-text-action topbar-miniprogram" aria-label="小程序尚未接入" title="云端小程序尚未接入当前本地工作台" onClick={() => navigate('/management/data')}><Smartphone size={20} /><span>小程序</span></button>
+            {can('module.ai') && <AiAssistant />}
+            <button type="button" className="topbar-text-action topbar-help" aria-label="帮助中心" title={can('module.metrics') ? '指标与口径' : '当前员工无指标与口径页面权限'} disabled={!can('module.metrics')} onClick={() => navigate('/metrics')}><CircleHelp size={21} /><span>帮助中心</span></button>
+            <button type="button" className="topbar-text-action topbar-miniprogram" aria-label="小程序尚未接入" title={can('module.dataSettings') ? '云端小程序尚未接入当前本地工作台' : '当前员工无数据管理权限'} disabled={!can('module.dataSettings')} onClick={() => navigate('/management/data')}><Smartphone size={20} /><span>小程序</span></button>
             <div className="topbar-notify" ref={alertsRef}>
               <button
                 type="button"
@@ -730,12 +807,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <div className={`workspace-body ${hasVerticalSubnav ? 'vertical-module-nav' : ''}`}>
+        <div className={`workspace-body ${hasVerticalSubnav ? 'vertical-module-nav' : ''}${location.pathname === '/lab' || ['/lab/resources', '/lab/reconciliation'].some((path) => location.pathname.startsWith(path)) ? ' lab-mobile-topnav' : ''}`}>
           {!isToday && !isPatientProfile && subnavItems.length > 1 && (
             <nav className={`module-subnav ${hasVerticalSubnav ? 'is-vertical' : ''}`} aria-label={`${activeGroup.label}子菜单`}>
               <span className="module-subnav-title">{activeGroup.label}</span>
               <div className={`module-subnav-items${activeGroup.sections ? ' has-sections' : ''}`}>
                 {activeGroup.sections ? activeGroup.sections.map((section) => {
+                  const sectionItems = section.items.filter((item) => canAccessPath(item.path));
+                  if (!sectionItems.length) return null;
                   const expanded = expandedSections[section.id] !== false;
                   const sectionActive = section.items.some((item) => [item.path, ...(item.aliases ?? [])].includes(location.pathname)
                     || [item.path, ...(item.aliases ?? [])].some(pathMatches));
@@ -743,23 +822,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <button
                       type="button" className="subnav-section-toggle"
                       aria-expanded={expanded} aria-controls={`subnav-section-${section.id}`}
-                      onClick={() => setExpandedSections((previous) => ({ ...previous, [section.id]: !expanded }))}
+                      onClick={() => toggleNavSection(section.id)}
                     >
                       {section.icon}<span>{section.label}</span>
                       {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                     </button>
                     {expanded && <div className="subnav-section-items" id={`subnav-section-${section.id}`}>
-                      {section.items.map((item) => {
-                        const itemPaths = [item.path, ...(item.aliases ?? [])];
-                        const hasExactMatch = subnavItems.some((other) => [other.path, ...(other.aliases ?? [])].includes(location.pathname));
-                        const active = hasExactMatch ? itemPaths.includes(location.pathname) : itemPaths.some(pathMatches);
+                      {sectionItems.map((item) => {
+                        const itemPaths = [item.path, ...(item.aliases ?? []), ...(item.children?.flatMap((child) => [child.path, ...(child.aliases ?? [])]) ?? [])];
+                        const active = hasExactMenuMatch ? itemPaths.includes(location.pathname) : itemPaths.some((path) => !path.includes('?') && pathMatches(path));
                         const count = countFor(item.path);
-                        return (
-                          <button key={item.path} type="button" className={`subnav-leaf${active ? ' active' : ''}`} onClick={() => navigate(item.path)} aria-current={active ? 'page' : undefined}>
-                            {ITEM_ICONS[item.path]}<span>{item.label}</span>
-                            {!!count && <i>{count > 99 ? '99+' : count}</i>}
-                          </button>
-                        );
+                        const children = item.children?.filter((child) => canAccessPath(child.path)) ?? [];
+                        const parentCollapsed = collapsedNavParents[item.path] === true;
+                        const childCount = item.path === '/finance/ledger' ? financeTransactionCount : undefined;
+                        return <div key={item.path} className={`subnav-parent${children.length ? ' has-children' : ''}${active ? ' has-active-child' : ''}`}>
+                          <div className="subnav-parent-row">
+                            <button type="button" className={`subnav-leaf subnav-parent-link${active ? ' active' : ''}`} onClick={() => navigate(children[0]?.path ?? item.path)} aria-current={active && !children.length ? 'page' : undefined}>
+                              {ITEM_ICONS[item.path]}<span>{item.label}</span>
+                              {!!count && <i>{count > 99 ? '99+' : count}</i>}
+                            </button>
+                            {children.length > 0 && <button
+                              type="button" className="subnav-parent-toggle" aria-label={`${parentCollapsed ? '展开' : '收起'}${item.label}三级菜单`}
+                              aria-expanded={!parentCollapsed} aria-controls={`subnav-children-${item.path.replaceAll('/', '-')}`}
+                              onClick={() => toggleNavParent(item.path)}
+                            >{parentCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}</button>}
+                          </div>
+                          {children.length > 0 && !parentCollapsed && <div className="subnav-children" id={`subnav-children-${item.path.replaceAll('/', '-')}`}>
+                            {children.map((child) => {
+                              const childPaths = [child.path, ...(child.aliases ?? [])];
+                              const childActive = hasExactMenuMatch
+                                ? childPaths.some((path) => path === location.pathname)
+                                : childPaths.some((path) => !path.includes('?') && pathMatches(path));
+                              return <button key={child.path} type="button" className={`subnav-child${childActive ? ' active' : ''}`} onClick={() => navigate(child.path)} aria-current={childActive ? 'page' : undefined}>
+                                <span className="subnav-child-dot" aria-hidden="true" /><span>{child.label}</span>
+                                {child.path === '/finance/ledger' && !!childCount && <i>{childCount > 99 ? '99+' : childCount}</i>}
+                              </button>;
+                            })}
+                          </div>}
+                        </div>;
                       })}
                     </div>}
                   </section>;

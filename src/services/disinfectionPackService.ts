@@ -1,7 +1,8 @@
 import { db } from '@/data/db';
 import type { DisinfectionPack, DisinfectionUsage } from '@/domain/disinfection';
+import { hasPermission } from '@/domain/permissions';
 import { nowIso } from './id';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 import { recordAudit } from './audit';
 import { storeDisinfectionAttachments, type PendingDisinfectionAttachment } from './disinfectionAttachmentService';
 
@@ -127,7 +128,7 @@ export async function recallPack(id: string, reason: string, actorId: string): P
 
 export async function scrapPack(id: string, reason: string, actorId: string): Promise<void> {
   const actor = await requireActor(actorId);
-  if (!['ADMIN', 'QUALITY'].includes(actor.role)) throw new BusinessError('FORBIDDEN', '仅管理员或授权质控人员可报废器械包。');
+  if (!hasPermission(actor, 'action.disinfectionPackManage')) throw new BusinessError('FORBIDDEN', '仅管理员、授权质控人员或被单独授权的员工可报废器械包。');
   if (!reason.trim()) throw new BusinessError('REASON_REQUIRED', '请填写报废原因。');
   const before = await db.disinfectionPacks.get(id);
   if (!before || before.deletedAt) throw new BusinessError('PACK_NOT_FOUND', '器械包不存在。');
@@ -142,7 +143,7 @@ export async function scrapPack(id: string, reason: string, actorId: string): Pr
 
 export async function restoreRecalledPack(id: string, reason: string, actorId: string): Promise<void> {
   const actor = await requireActor(actorId);
-  if (!['ADMIN', 'QUALITY'].includes(actor.role)) throw new BusinessError('FORBIDDEN', '仅管理员或授权质控人员可解除召回。');
+  if (!hasPermission(actor, 'action.disinfectionPackManage')) throw new BusinessError('FORBIDDEN', '仅管理员、授权质控人员或被单独授权的员工可解除召回。');
   if (!reason.trim()) throw new BusinessError('REASON_REQUIRED', '解除召回必须填写复查依据。');
   const before = await db.disinfectionPacks.get(id);
   if (!before || before.deletedAt) throw new BusinessError('PACK_NOT_FOUND', '器械包不存在。');

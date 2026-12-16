@@ -58,7 +58,8 @@ export function ChargeManagementPanel({
   onAddCharge: () => void;
 }) {
   const { toast } = useToast();
-  const { currentUser } = useSession();
+  const { currentUser, can } = useSession();
+  const canReverseSettlement = can('action.chargeReverse');
   const [checkoutBillId, setCheckoutBillId] = useState<string | null>(null);
   const memberAccount = useLiveQuery(() => db.memberAccounts.where('patientId').equals(patientId).first(), [patientId]);
   const settlements = useLiveQuery(() => db.memberSettlements.where('patientId').equals(patientId).toArray(), [patientId]) ?? [];
@@ -348,7 +349,7 @@ export function ChargeManagementPanel({
                       <td>{item.paymentMethodLabel || FINANCE_PAYMENT_LABELS[item.paymentMethod]}{item.cashEffect === false && <Badge tone="purple">非现金</Badge>}</td>
                       <td className={`numeric ${item.type === 'INCOME' ? 'text-green' : 'text-orange'}`}>{formatMoneyFen(item.amountFen, true)}</td>
                       <td>{item.status === 'ACTIVE' ? <Badge tone="green">有效</Badge> : <Badge tone="gray">已作废</Badge>}
-                        {item.status === 'ACTIVE' && item.settlementId && currentUser?.role === 'ADMIN' && settlements.some((settlement) => settlement.id === item.settlementId && settlement.status === 'ACTIVE') && <Button size="sm" variant="link" icon={<RotateCcw size={12} />} onClick={() => { setReversing(settlements.find((settlement) => settlement.id === item.settlementId) ?? null); setReverseReason(''); }}>整批冲正</Button>}
+                        {item.status === 'ACTIVE' && item.settlementId && canReverseSettlement && settlements.some((settlement) => settlement.id === item.settlementId && settlement.status === 'ACTIVE') && <Button size="sm" variant="link" icon={<RotateCcw size={12} />} onClick={() => { setReversing(settlements.find((settlement) => settlement.id === item.settlementId) ?? null); setReverseReason(''); }}>整批冲正</Button>}
                       </td>
                     </tr>
                   ))}

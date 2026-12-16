@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db } from '@/data/db';
-import { getRoutinePeriod, getRecentRoutinePeriods, routineTaskState, ensureRoutineTemplates, ensureRoutineTaskInstances, completeRoutineTask, skipRoutineTask, saveRoutineTraining, completeRoutineTraining } from './routineService';
+import { getRoutinePeriod, getRecentRoutinePeriods, routineTaskState, summarizeRoutineBrief, ensureRoutineTemplates, ensureRoutineTaskInstances, completeRoutineTask, skipRoutineTask, saveRoutineTraining, completeRoutineTraining } from './routineService';
 import type { RoutineTask } from '@/domain/routine';
 
 const actor = {
@@ -33,6 +33,24 @@ describe('例行工作周期', () => {
     expect(routineTaskState({ ...base, dueDate: '2026-12-20' }, '2026-12-15')).toBe('PENDING');
     expect(routineTaskState({ ...base, status: 'DONE', dueDate: '2026-12-01' }, '2026-12-15')).toBe('DONE');
     expect(routineTaskState({ ...base, status: 'SKIPPED', dueDate: '2026-12-01' }, '2026-12-15')).toBe('SKIPPED');
+  });
+});
+
+describe('工作台例行摘要', () => {
+  it('优先列逾期事项，统计待办、临期、报表和今日完成，最多展示三条', () => {
+    const base = { status: 'PENDING', category: 'REPORT', leadDays: 3 } as RoutineTask;
+    const tasks: RoutineTask[] = [
+      { ...base, id: 'future', title: '未来事项', dueDate: '2026-12-30' },
+      { ...base, id: 'overdue-1', title: '逾期事项一', dueDate: '2026-12-10' },
+      { ...base, id: 'overdue-2', title: '逾期事项二', dueDate: '2026-12-11' },
+      { ...base, id: 'soon', title: '临期事项', dueDate: '2026-12-17' },
+      { ...base, id: 'done', status: 'DONE', completedDate: '2026-12-15', dueDate: '2026-12-15' },
+      { ...base, id: 'skipped', status: 'SKIPPED', dueDate: '2026-12-10' },
+    ];
+    const summary = summarizeRoutineBrief(tasks, '2026-12-15');
+    expect(summary).toMatchObject({ overdue: 2, pending: 4, dueSoon: 1, doneToday: 1, reportsPending: 4 });
+    expect(summary.topTasks.map((task) => task.id)).toEqual(['overdue-1', 'overdue-2', 'soon']);
+    expect(summarizeRoutineBrief([], '2026-12-15').topTasks).toEqual([]);
   });
 });
 

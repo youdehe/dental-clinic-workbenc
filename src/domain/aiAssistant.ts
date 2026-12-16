@@ -13,9 +13,9 @@ export const AI_PAGE_PATHS = [
   '/assets', '/reports', '/inventory/overview', '/inventory/stock', '/inventory/batches',
   '/inventory/movements', '/inventory/materials', '/disinfection', '/disinfection/records',
   '/disinfection/monitoring', '/disinfection/packs', '/disinfection/reports', '/routine', '/analytics', '/finance', '/expenses',
-  '/performance', '/online-ops', '/lab', '/lab/factories', '/lab/tasks', '/lab/resources', '/lab/costs', '/lab/projects',
-  '/management/clinic', '/management/hr', '/management/practice', '/management/charge-items',
-  '/management/members', '/management/records', '/management/consents', '/management/tags',
+  '/performance', '/online-ops', '/lab', '/lab/factories', '/lab/tasks', '/lab/resources', '/lab/reconciliation', '/lab/costs', '/lab/projects',
+  '/management/clinic', '/management/hr', '/management/charge-items',
+  '/management/members', '/management/records', '/management/cases', '/management/consents', '/management/tags',
   '/management/integrations', '/management/imaging-ai', '/management/data', '/management/security', '/management/assets',
   '/ai-theme',
 ] as const;
@@ -283,17 +283,64 @@ export function parseAiPreferences(raw: unknown): AiPreferences {
   };
 }
 
-/** 从模型回复中提取唯一 JSON 对象；不执行其中任何内容。 */
+/** 扫描文本中的平衡 JSON 对象（忽略字符串内的括号与转义引号）。 */
+function findJsonObjectTexts(text: string): string[] {
+  const results: string[] = [];
+  for (let start = 0; start < text.length; start += 1) {
+    if (text[start] !== '{') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') { inString = true; continue; }
+      if (char === '{') depth += 1;
+      else if (char === '}') {
+        depth -= 1;
+        if (depth === 0) { results.push(text.slice(start, index + 1)); break; }
+      }
+    }
+  }
+  return results;
+}
+
+function normalizeExtractedAction(value: unknown): unknown {
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return undefined; }
+  }
+  return value;
+}
+
+/** 从模型回复中提取 JSON 协议对象；不执行其中任何内容。 */
 export function extractAiActionJson(text: string): { reply: string; action?: unknown } {
   const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start < 0 || end <= start) return { reply: cleaned };
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as { reply?: unknown; action?: unknown };
-    if (typeof parsed.reply !== 'string') return { reply: cleaned };
-    return { reply: parsed.reply, ...(parsed.action ? { action: parsed.action } : {}) };
-  } catch {
-    return { reply: cleaned };
+  const candidates = findJsonObjectTexts(cleaned);
+  let fallback: { reply: string; action?: unknown } | undefined;
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as { reply?: unknown; action?: unknown };
+      if (!isRecord(parsed)) continue;
+      const action = normalizeExtractedAction(parsed.action);
+      if (typeof parsed.reply === 'string') {
+        const result = { reply: parsed.reply, ...(action !== undefined ? { action } : {}) };
+        // 优先返回同时带有协议 reply 与 action 的对象，其次是纯 reply 对象。
+        if (action !== undefined) return result;
+        if (!fallback) fallback = result;
+        continue;
+      }
+      if (action !== undefined) {
+        // 兼容模型省略 reply 只返回 action 的情况，仍走动作白名单校验。
+        if (!fallback) fallback = { reply: '', action };
+      }
+    } catch { /* 继续尝试其他候选对象 */ }
   }
+  if (fallback) return fallback;
+  // 模型未按 JSON 协议输出时，将纯文本作为答复返回，交由上层决定是否要求重试。
+  return { reply: cleaned };
 }

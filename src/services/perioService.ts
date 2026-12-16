@@ -16,7 +16,8 @@ import {
 import { PERMANENT_TEETH, SITE_CODES } from '@/domain/labels';
 import { createId, nowIso } from './id';
 import { recordAudit } from './audit';
-import { assertCanConfirm, baseFields, BusinessError, ConcurrencyError, queueUpsert, requireActor } from './repository';
+import { assertCanConfirm, assertPermission, baseFields, BusinessError, ConcurrencyError, queueUpsert, requireActor, requirePermission } from './repository';
+import { hasPermission } from '@/domain/permissions';
 
 export async function getExamSnapshot(examOrVersion: PeriodontalExam | string): Promise<PeriodontalSnapshot> {
   const exam = typeof examOrVersion === 'string' ? await db.exams.get(examOrVersion) : examOrVersion;
@@ -144,8 +145,8 @@ export async function saveExamDraft(input: SaveExamInput, actorId: string): Prom
   if (exam.status === 'CONFIRMED') {
     throw new BusinessError('USE_REVISION', '已确认记录不能直接覆盖，请填写修订原因并生成新版本。');
   }
-  if (exam.examinerId !== actorId && !['ADMIN', 'DENTIST'].includes(actor.role)) {
-    throw new BusinessError('FORBIDDEN', '只能修改本人录入的检查草稿。');
+  if (exam.examinerId !== actorId && !hasPermission(actor, 'action.perioConfirm')) {
+    throw new BusinessError('FORBIDDEN', '只能修改本人录入的检查草稿；修改他人草稿需要牙周确认权限。');
   }
   validateSites(input.sites);
   const timestamp = nowIso();
@@ -333,8 +334,8 @@ export async function voidExam(examId: string, reason: string, actorId: string):
   if (!reason.trim()) throw new BusinessError('REASON_REQUIRED', '作废必须填写原因。');
   const exam = await db.exams.get(examId);
   if (!exam || exam.status === 'VOID') throw new BusinessError('INVALID_STATUS', '检查不存在或已作废。');
-  if (exam.confirmedVersionId && !['ADMIN', 'QUALITY'].includes(actor.role)) {
-    throw new BusinessError('FORBIDDEN', '已确认记录作废需管理员或质控人员操作。');
+  if (exam.confirmedVersionId) {
+    assertPermission(actor, 'action.perioVoidConfirmed', '已确认记录作废需管理员、质控人员或被单独授权的员工操作。');
   }
   const timestamp = nowIso();
   const updated = { ...exam, status: 'VOID' as const, voidReason: reason.trim(), updatedAt: timestamp, syncVersion: exam.syncVersion + 1 };
@@ -354,8 +355,7 @@ export async function getClinicThresholds() {
 export async function saveClinicThresholds(thresholds: {
   attentionPpd: number; deepPpd: number; stableChangeMm: number;
 }, actorId: string) {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可修改阈值。');
+  await requirePermission(actorId, 'action.clinicManage', '仅门诊管理员或被单独授权的员工可修改阈值。');
   if (thresholds.attentionPpd < 1 || thresholds.deepPpd < thresholds.attentionPpd || thresholds.stableChangeMm < 0) {
     throw new BusinessError('THRESHOLD_INVALID', '请检查阈值：深袋阈值不能小于提示阈值，稳定变化不能为负数。');
   }

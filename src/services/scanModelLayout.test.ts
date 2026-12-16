@@ -3,7 +3,7 @@ import type { ModelFile } from '@/services/scanArchiveService';
 import { createDefaultHidden, hiddenForView, scanLayerInfo } from './scanModelLayout';
 
 function model(path: string): ModelFile {
-  return { path, name: path.split('/').pop()!, bytes: new Uint8Array(), size: 0, format: 'stl' };
+  return { path, name: path.split('/').pop()!, bytes: new Uint8Array(), format: 'stl' };
 }
 
 describe('通用口扫图层与视角', () => {

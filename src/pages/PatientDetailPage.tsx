@@ -3,14 +3,16 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   CalendarDays, CalendarPlus, Check, ChevronDown, ChevronRight, ChevronUp, Download, FileImage, FileText,
-  Pencil, Plus, Printer, RotateCcw, ScanLine, Search, Settings2, Sparkles, Stethoscope, UsersRound, X,
+  Pencil, Plus, Printer, RotateCcw, ScanLine, Search, Settings2, Stethoscope, UsersRound, X,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import {
   ASSET_CATEGORY, ASSET_FILTER_TABS, ENCOUNTER_STATUS, EXAM_STATUS, EXAM_TYPE_LABELS,
   REPORT_STATUS, VISIT_TYPE_LABELS,
 } from '@/domain/labels';
-import { ageFromBirthDate, dateKeyLocal, downloadBlob, formatBytes, formatDate, todayLocal } from '@/services/id';
+import {
+  ageFromBirthDate, ageGroupTags, CHILD_TAG, dateKeyLocal, downloadBlob, formatBytes, formatDate, SENIOR_TAG, todayLocal,
+} from '@/services/id';
 import { formatMoneyFen } from '@/services/financeService';
 import { buildFinancialLinkIndex } from '@/services/clinicalFinancialLinkService';
 import { getNextAppointment } from '@/services/appointmentStatusService';
@@ -37,9 +39,12 @@ import {
   getRecentPatientIds, rememberRecentPatient, removeRecentPatient, updatePatientTags,
   updateEncounterStatus,
 } from '@/services/patientService';
-import { LAB_STATUS_LABELS } from '@/services/labService';
-import { labOrderDisplayName } from '@/domain/labOrder';
+import { LAB_STATUS_LABELS, LAB_STATUS_TONES } from '@/services/labService';
+import { labOrderDisplayName, labOrderItemTeeth, labOrderItems, labOrderQuantity } from '@/domain/labOrder';
+import { LabOrderPipeline } from '@/components/LabOrderPipeline';
 import { ensurePatientTag } from '@/services/patientTagService';
+import { ensureFamilyRelationTypes, listFamilyRelations } from '@/services/familyRelationService';
+import { AddFamilyRelationModal, EditFamilyRelationsModal, FamilyRelationTypeModal } from '@/components/FamilyRelationModals';
 import type {
   ClinicalAsset, Encounter, LabOrder, Patient, RecordTextField,
 } from '@/domain/types';
@@ -57,7 +62,7 @@ type DetailTab =
   | 'follow' | 'consumables' | 'treatments' | 'finance' | 'disinfection'
   | 'lab' | 'prescriptions';
 
-const DETAIL_TABS: Array<{ id: DetailTab; label: string; sparkle?: boolean }> = [
+const DETAIL_TABS: Array<{ id: DetailTab; label: string }> = [
   { id: 'info', label: '患者信息' },
   { id: 'membership', label: '会员管理' },
   { id: 'visits', label: '就诊记录' },
@@ -66,7 +71,7 @@ const DETAIL_TABS: Array<{ id: DetailTab; label: string; sparkle?: boolean }> = 
   { id: 'oral-exam', label: '口腔检查' },
   { id: 'assets', label: '影像管理' },
   { id: 'follow', label: '回访记录' },
-  { id: 'consumables', label: '技耗收费', sparkle: true },
+  { id: 'consumables', label: '技耗收费' },
   { id: 'treatments', label: '处置记录' },
   { id: 'disinfection', label: '消毒追溯' },
   { id: 'finance', label: '收费管理' },
@@ -94,8 +99,20 @@ export function PatientDetailPage() {
   const assets = useLiveQuery(() => db.assets.where('patientId').equals(patientId).and((a) => !a.deletedAt).reverse().sortBy('examinedAt'), [patientId]) ?? [];
   const reports = useLiveQuery(() => db.reports.where('patientId').equals(patientId).reverse().sortBy('createdAt'), [patientId]) ?? [];
   const labOrders = useLiveQuery(() => db.labOrders.where('patientId').equals(patientId).reverse().sortBy('createdAt'), [patientId]) ?? [];
+  // 流水线里的返工次数来自进度留痕，同一加工单可能多次返工。
+  const labOrderKey = labOrders.map((order) => order.id).join('|');
+  const labReworkCounts = useLiveQuery(async () => {
+    const counts = new Map<string, number>();
+    if (!labOrderKey) return counts;
+    const events = await db.labProgressEvents.where('orderId').anyOf(labOrderKey.split('|')).filter((event) => event.action === 'REWORK').toArray();
+    for (const event of events) counts.set(event.orderId, (counts.get(event.orderId) ?? 0) + 1);
+    return counts;
+  }, [labOrderKey], new Map<string, number>());
   const allPatients = useLiveQuery(() => db.patients.filter((item) => !item.deletedAt && item.status !== 'MERGED').toArray(), [], []) ?? [];
   const patientBills = useLiveQuery(() => db.receivables.where('patientId').equals(patientId).toArray(), [patientId]) ?? [];
+  const familyRelations = useLiveQuery(() => listFamilyRelations(patientId), [patientId], []) ?? [];
+  const familyPatients = useLiveQuery(() => db.patients.toArray(), [], []) ?? [];
+  const familyPatientMap = useMemo(() => new Map(familyPatients.map((item) => [item.id, item])), [familyPatients]);
 
   // 标签字典与「设置 → 标签管理」共用 patientTags 表，改名、停用会同步影响这里。
   const tagDictionary = useLiveQuery(() => db.patientTags.orderBy('sortOrder').toArray(), [], []) ?? [];
@@ -114,6 +131,9 @@ export function PatientDetailPage() {
     [] as Encounter[],
   );
   const [editOpen, setEditOpen] = useState(false);
+  const [familyAddOpen, setFamilyAddOpen] = useState(false);
+  const [familyEditOpen, setFamilyEditOpen] = useState(false);
+  const [familyTypesOpen, setFamilyTypesOpen] = useState(false);
   const [tagOpen, setTagOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
@@ -258,6 +278,9 @@ export function PatientDetailPage() {
   };
 
   const age = ageFromBirthDate(patient.birthDate, patient.age);
+  // 年龄派生标签只用于展示：不写入患者标签库，年龄变化后自动更新。
+  const autoTags = ageGroupTags(age);
+  const displayTags = [...new Set([...autoTags, ...patient.tags.filter((tag) => tag !== '演示数据')])];
   const creator = userMap.get(patient.createdBy ?? creatorAudit?.actorId ?? '');
   // 与患者列表、今日工作台共用同一应收余额口径，包含未关联就诊的账单。
   const patientOutstandingFen = buildFinancialLinkIndex(patientBills).byPatient.get(patientId)?.outstandingFen ?? 0;
@@ -482,13 +505,17 @@ export function PatientDetailPage() {
                   <span className={`patient-gender-tag ${patient.gender === 'MALE' ? 'male' : 'female'}`}>{patient.gender === 'MALE' ? '男' : patient.gender === 'FEMALE' ? '女' : '?'}</span>
                   {nextAppointment && <span className="patient-status-tag appointment patient-appointment-tag" title={`下次预约 ${formatDate(nextAppointment.scheduledAt, true)}`}>预约</span>}
                   <button type="button" className="patient-name-plus" title="添加患者标签" aria-label="添加患者标签" onClick={openTagEditor}><Plus size={13} /></button>
-                  {patient.tags.filter((tag) => tag !== '演示数据').map((tag) => {
-                    const color = tagColorMap.get(tag);
+                  {displayTags.map((tag) => {
+                    const auto = autoTags.includes(tag);
+                    const color = tagColorMap.get(tag) ?? (tag === CHILD_TAG ? '#3d7bd6' : tag === SENIOR_TAG ? '#b67524' : undefined);
+                    const hint = auto
+                      ? `自动标签：按年龄 ${age} 岁判定（${tag === CHILD_TAG ? '小于 14 岁' : '60 岁及以上'}）`
+                      : `患者标签：${tag}${color ? '' : '（未在标签管理中登记）'}`;
                     return (
                       <span
                         key={tag}
-                        className="patient-mini-tag"
-                        title={`患者标签：${tag}${color ? '' : '（未在标签管理中登记）'}`}
+                        className={`patient-mini-tag${auto ? ' auto' : ''}`}
+                        title={hint}
                         style={color ? { background: `${color}20`, color } : undefined}
                       >{tag}</span>
                     );
@@ -522,8 +549,7 @@ export function PatientDetailPage() {
               <nav className="patient-profile-tabs" aria-label="患者业务分类">
                 {DETAIL_TABS.map((item) => (
                   <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'active' : ''} onClick={() => changeTab(item.id)}>
-                    <span className={item.sparkle ? 'patient-consumables-label' : ''}>{item.label}</span>
-                    {item.sparkle && <Sparkles size={12} className="patient-tab-sparkle" />}
+                    <span>{item.label}</span>
                   </button>
                 ))}
               </nav>
@@ -577,10 +603,34 @@ export function PatientDetailPage() {
 
               <section className="profile-info-section patient-family-section">
                 <SectionTitle title="亲友关系" />
+                {familyRelations.length ? (
+                  <div className="patient-family-table-wrap">
+                    <table className="patient-family-table">
+                      <thead><tr><th>关系</th><th>亲友</th><th>病历号</th><th>性别</th><th>手机号</th><th>备注</th></tr></thead>
+                      <tbody>
+                        {familyRelations.map((relation) => {
+                          const relative = familyPatientMap.get(relation.relativePatientId);
+                          return (
+                            <tr key={relation.id}>
+                              <td><span className="family-relation-name">{relation.relationName}</span></td>
+                              <td>{relative ? <button type="button" className="family-patient-link" onClick={() => navigate(`/patients/${relative.id}`)}>{relative.name}</button> : '档案缺失'}</td>
+                              <td className="family-mono">{relative?.chartNo || '—'}</td>
+                              <td>{relative?.gender === 'MALE' ? '男' : relative?.gender === 'FEMALE' ? '女' : '—'}</td>
+                              <td className="family-mono">{relative?.phone || '—'}</td>
+                              <td className="family-note-cell" title={relation.note}>{relation.note || <span className="family-muted">—</span>}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="patient-family-empty">暂无亲友关系，添加后可在双方患者档案中快速查看。</div>
+                )}
                 <div className="patient-family-actions">
-                  <Button size="sm" onClick={() => notConnected('亲友关系')}>添加亲友关系</Button>
-                  <Button size="sm" onClick={() => notConnected('亲友关系')}>编辑亲友关系</Button>
-                  <Button size="sm" variant="ghost" icon={<Settings2 size={14} />} aria-label="亲友关系设置" onClick={() => notConnected('亲友关系设置')} />
+                  <Button size="sm" onClick={() => setFamilyAddOpen(true)}>添加亲友关系</Button>
+                  <Button size="sm" disabled={!familyRelations.length} onClick={() => setFamilyEditOpen(true)}>编辑亲友关系</Button>
+                  <Button size="sm" variant="ghost" icon={<Settings2 size={14} />} aria-label="亲友关系设置" title="亲友关系设置" onClick={() => { void ensureFamilyRelationTypes().catch(() => undefined); setFamilyTypesOpen(true); }} />
                 </div>
               </section>
             </div>
@@ -955,11 +1005,22 @@ export function PatientDetailPage() {
               description="该患者的义齿与技工加工单；在此新建或修改后会同步到技加工模块，无需跳转。"
               action={<Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={() => { setLabEditing(null); setLabOpen(true); }}>新建技加工</Button>}
             >
-              {labOrders.length ? <RecordList rows={labOrders.map((order) => ({
-                title: `${order.orderNo} · ${order.labName}`, meta: `${labOrderDisplayName(order)}${order.expectedAt ? ` · 预计 ${formatDate(order.expectedAt)}` : ''}`,
-                status: { label: LAB_STATUS_LABELS[order.status], tone: 'blue' },
-                onClick: () => { setLabEditing(order); setLabOpen(true); },
-              }))} empty="暂无技加工单" /> : <EmptyState
+              {labOrders.length ? <div className="patient-lab-list">
+                {labOrders.map((order) => {
+                  const teeth = labOrderItems(order).map(labOrderItemTeeth).filter(Boolean).join('；');
+                  return <article className="patient-lab-card" key={order.id}>
+                    <div className="patient-lab-card-head">
+                      <button type="button" className="patient-lab-card-main" onClick={() => { setLabEditing(order); setLabOpen(true); }} aria-label={`编辑加工单 ${order.orderNo}`}>
+                        <strong>{order.orderNo} · {order.labName}</strong>
+                        <small>{[labOrderDisplayName(order), teeth && `牙位 ${teeth}`, `共 ${labOrderQuantity(order)} 件`, order.expectedAt && `预计 ${formatDate(order.expectedAt)}`].filter(Boolean).join(' · ')}</small>
+                      </button>
+                      <Badge tone={LAB_STATUS_TONES[order.status]}>{LAB_STATUS_LABELS[order.status]}</Badge>
+                      <button type="button" className="patient-record-open" onClick={() => { setLabEditing(order); setLabOpen(true); }}>打开</button>
+                    </div>
+                    <LabOrderPipeline order={order} reworkCount={labReworkCounts.get(order.id) ?? 0} />
+                  </article>;
+                })}
+              </div> : <EmptyState
                 compact
                 title="暂无技加工单"
                 description="可直接在本页新建，保存后自动同步到技加工模块。"
@@ -976,6 +1037,9 @@ export function PatientDetailPage() {
       </div>
 
       <PatientFormModal open={editOpen} onClose={() => setEditOpen(false)} patient={patient} />
+      <AddFamilyRelationModal open={familyAddOpen} onClose={() => setFamilyAddOpen(false)} patient={patient} />
+      <EditFamilyRelationsModal open={familyEditOpen} onClose={() => setFamilyEditOpen(false)} patient={patient} onOpenPatient={(id) => navigate(`/patients/${id}`)} />
+      <FamilyRelationTypeModal open={familyTypesOpen} onClose={() => setFamilyTypesOpen(false)} />
       <Modal
         open={tagOpen}
         onClose={() => setTagOpen(false)}

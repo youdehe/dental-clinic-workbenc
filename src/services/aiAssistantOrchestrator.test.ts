@@ -20,6 +20,24 @@ describe('AI request orchestration', () => {
     await expect(runAiAssistantRequest(context, '打开')).rejects.toThrow('未通过安全校验');
   });
 
+  it('retries once when the model replies with prose but omits the action', async () => {
+    const chat = vi.spyOn(assistant, 'chatWithAiProvider')
+      .mockResolvedValueOnce('好的，我来帮你查找患者张三。')
+      .mockResolvedValueOnce(JSON.stringify({ reply: '已为你查找。', action: { type: 'findPatient', query: '张三' } }));
+    const result = await runAiAssistantRequest(context, '帮我查找患者张三');
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat.mock.calls[0][2]).toEqual({ jsonMode: true });
+    expect(result.navigation).toBe('/patients?q=%E5%BC%A0%E4%B8%89');
+  });
+
+  it('does not retry for a plain conversational question', async () => {
+    const chat = vi.spyOn(assistant, 'chatWithAiProvider')
+      .mockResolvedValueOnce(JSON.stringify({ reply: '种植牙是一种修复方式。' }));
+    const result = await runAiAssistantRequest(context, '种植牙是什么');
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(result.message.content).toContain('种植牙');
+  });
+
   it('uses local aggregate data for analysis and never navigates away', async () => {
     const snapshot = { range: 'today', metrics: { incomeFen: 12345 }, notes: [] };
     vi.spyOn(assistant, 'buildAiAnalysisSnapshot').mockResolvedValue(snapshot as never);

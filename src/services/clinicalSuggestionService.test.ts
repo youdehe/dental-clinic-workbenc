@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applySuggestionText, buildSuggestionIndex, detectSpecialties, getSuggestionQuery, getSuggestions,
-  splitSuggestionSegments,
+  applySuggestionText, buildSuggestionIndex, detectSpecialties, getInlineGhost, getSuggestionQuery, getSuggestions,
+  nextCompletionChunk, splitSuggestionSegments,
 } from './clinicalSuggestionService';
 
 describe('clinicalSuggestionService', () => {
@@ -83,5 +83,27 @@ describe('clinicalSuggestionService', () => {
       learningKey: (field, content) => `${field}|${content}`,
     });
     expect(learned[0].content).toBe(target.content);
+  });
+
+  it('行内虚影只返回输入词之后的小段，支持长句尾部命中', () => {
+    const index = buildSuggestionIndex({ templates: [], phrases: [] });
+    const suggestions = getSuggestions(index, { field: 'treatment', query: '开髓', specialties: ['endodontics'] });
+    const ghost = getInlineGhost(suggestions, '开髓');
+    expect(ghost).not.toBeNull();
+    expect(ghost?.word).toBe('开髓');
+    expect(ghost?.suffix.startsWith('、拔髓')).toBe(true);
+    expect(ghost?.suffix.length).toBeLessThan(96);
+
+    const tailSuggestions = getSuggestions(index, { field: 'treatment', query: '本次已完成开髓', specialties: ['endodontics'] });
+    const tailGhost = getInlineGhost(tailSuggestions, '本次已完成开髓');
+    expect(tailGhost?.matchedLength).toBeGreaterThanOrEqual(2);
+    expect(tailGhost?.suffix).toBeTruthy();
+  });
+
+  it('连续补全按标点拆段，不会一次喷出整段长医嘱', () => {
+    const chunk = nextCompletionChunk('局部麻醉生效后，开髓、拔髓，根管冲洗，暂封。后续按约复诊。');
+    expect(chunk).toBe('局部麻醉生效后，');
+    const rest = nextCompletionChunk('开髓、拔髓，根管冲洗，暂封。后续按约复诊。');
+    expect(rest).toBe('开髓、拔髓，');
   });
 });

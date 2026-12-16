@@ -340,7 +340,7 @@ function cleanupOldBuilds(buildsRoot, preservedDirectories) {
   }
 }
 
-const POLICY_HOST_SUFFIXES = ['chinatax.gov.cn', 'mof.gov.cn', 'gov.cn', 'npc.gov.cn', 'moj.gov.cn'];
+const POLICY_HOST_SUFFIXES = ['chinatax.gov.cn', 'mof.gov.cn', 'gov.cn', 'npc.gov.cn', 'moj.gov.cn', 'ylbz.tj.gov.cn'];
 
 function isOfficialPolicyUrl(value) {
   try {
@@ -353,7 +353,7 @@ function isOfficialPolicyUrl(value) {
 /** 仅抓取公开政策网页，不携带诊所业务数据或自定义认证信息；限制重定向、超时与响应大小。 */
 async function fetchOfficialPolicyPage(rawUrl) {
   if (typeof rawUrl !== 'string' || !isOfficialPolicyUrl(rawUrl)) {
-    throw new Error('仅允许访问官方税务政策 HTTPS 页面。');
+    throw new Error('仅允许访问允许的政务公开 HTTPS 页面。');
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 18000);
@@ -404,6 +404,126 @@ async function fetchOfficialPolicyPage(rawUrl) {
   }
 }
 
+function normalizeIntegrationRoot(rawRoot) {
+  if (typeof rawRoot !== 'string' || !rawRoot.trim()) throw new Error('请先填写本机或共享目录。');
+  const root = path.resolve(rawRoot.trim());
+  if (!path.isAbsolute(root)) throw new Error('本机数据目录必须是绝对路径，例如 D:\\设备导出\\患者资料；共享目录可使用 \\\\服务器\\共享文件夹。');
+  return root;
+}
+
+function resolveIntegrationFile(root, relativePath) {
+  const relative = String(relativePath || '');
+  if (!relative || path.isAbsolute(relative)) throw new Error('文件路径无效。');
+  const resolvedRoot = path.resolve(root);
+  const target = path.resolve(resolvedRoot, relative);
+  const relation = path.relative(resolvedRoot, target);
+  if (!relation || relation === '..' || relation.startsWith(`..${path.sep}`) || path.isAbsolute(relation)) throw new Error('文件不在配置的数据目录内，已停止读取。');
+  return target;
+}
+
+async function listIntegrationDirectory(rawRoot, recursive) {
+  const root = normalizeIntegrationRoot(rawRoot);
+  const stat = await fs.promises.stat(root);
+  if (!stat.isDirectory()) throw new Error('配置位置不是可读取的文件夹。');
+  const files = [];
+  let truncated = false;
+  const maxFiles = 5000;
+  const visit = async (directory, relativeDirectory) => {
+    if (truncated) return;
+    const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
+      if (files.length >= maxFiles) { truncated = true; return; }
+      // 不跟随符号链接，避免越出授权目录或形成循环。
+      if (entry.isSymbolicLink()) continue;
+      const absolute = path.join(directory, entry.name);
+      const relativePath = relativeDirectory ? path.join(relativeDirectory, entry.name) : entry.name;
+      if (entry.isDirectory()) {
+        if (recursive) await visit(absolute, relativePath);
+      } else if (entry.isFile()) {
+        try {
+          const info = await fs.promises.stat(absolute);
+          files.push({
+            name: entry.name,
+            relativePath: relativePath.split(path.sep).join('/'),
+            absolutePath: absolute,
+            size: info.size,
+            lastModified: info.mtimeMs,
+          });
+        } catch {
+          // 单个临时文件被占用时跳过，其余资料仍可读取；最终清单会显示实际发现数。
+        }
+      }
+    }
+  };
+  await visit(root, '');
+  return { files, truncated };
+}
+
+function validateIntegrationHttpUrl(rawUrl) {
+  let url;
+  try { url = new URL(String(rawUrl || '')); } catch { throw new Error('网络地址格式不正确。'); }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('网络数据源仅支持 http 或 https 地址。');
+  if (url.username || url.password) throw new Error('请不要把账号或密钥写在网络地址中。');
+  return url;
+}
+
+async function fetchIntegrationResource(input) {
+  const initial = validateIntegrationHttpUrl(input?.url);
+  const maxBytes = Math.max(1, Math.min(2 * 1024 * 1024 * 1024, Number(input?.maxBytes) || 5 * 1024 * 1024));
+  const timeoutMs = Math.max(5000, Math.min(180000, Number(input?.timeoutMs) || 30000));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let current = initial;
+  let credentialForwarded = false;
+  try {
+    let response;
+    for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
+      const headers = { Accept: input?.accept || 'application/json' };
+      // 密钥仅发给最初配置的源；跨源重定向不携带。
+      if (input?.credential && current.origin === initial.origin) headers.Authorization = `Bearer ${input.credential}`;
+      response = await fetch(current, { method: 'GET', redirect: 'manual', signal: controller.signal, headers });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        if (!location || redirectCount === 3) throw new Error('网络数据源重定向次数过多。');
+        current = validateIntegrationHttpUrl(new URL(location, current).toString());
+        continue;
+      }
+      break;
+    }
+    if (!response.ok) throw new Error(`网络数据源返回 HTTP ${response.status}。`);
+    const declaredLength = Number(response.headers.get('content-length') || 0);
+    if (declaredLength > maxBytes) throw new Error(`文件超过本次读取上限 ${Math.round(maxBytes / 1024 / 1024)} MB。`);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('网络数据源未返回可读取的内容。');
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new Error(`内容超过本次读取上限 ${Math.round(maxBytes / 1024 / 1024)} MB。`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+    const buffer = Buffer.concat(chunks);
+    return {
+      data: buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
+      contentType: response.headers.get('content-type') || 'application/octet-stream',
+      finalUrl: current.toString(),
+      credentialForwarded,
+    };
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('读取网络数据源超时，请检查地址、网络或共享服务。');
+    const cause = error?.cause?.code || error?.cause?.message;
+    if (cause) throw new Error(`无法连接网络数据源：${cause}`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function registerDesktopIpc() {
   ipcMain.handle('desktop:info', () => {
     const inspection = inspectBuildDirectory(DIST_DIR);
@@ -424,6 +544,56 @@ function registerDesktopIpc() {
       return await syncTask;
     } finally {
       syncTask = null;
+    }
+  });
+
+  ipcMain.handle('integration:pick-directory', async () => {
+    const result = await dialog.showOpenDialog(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+      title: '选择第三方资料目录',
+      properties: ['openDirectory', 'dontAddToRecent'],
+    });
+    return { canceled: result.canceled, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle('integration:list-local', async (_event, root, recursive) => {
+    try {
+      return { ok: true, ...(await listIntegrationDirectory(root, recursive === true)) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '读取本地目录失败。' };
+    }
+  });
+
+  ipcMain.handle('integration:read-local', async (_event, root, relativePath, maxBytes) => {
+    let handle;
+    try {
+      const filePath = resolveIntegrationFile(root, relativePath);
+      const info = await fs.promises.stat(filePath);
+      if (!info.isFile()) throw new Error('目标不是文件。');
+      if (info.size > 2 * 1024 * 1024 * 1024) throw new Error('单文件超过 2 GB，暂不能自动归档。');
+      const readLimit = Number(maxBytes);
+      const length = Number.isFinite(readLimit) && readLimit > 0 ? Math.min(info.size, Math.floor(readLimit)) : info.size;
+      handle = await fs.promises.open(filePath, 'r');
+      const body = Buffer.allocUnsafe(length);
+      await handle.read(body, 0, length, 0);
+      return {
+        ok: true,
+        data: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+        size: info.size,
+        lastModified: info.mtimeMs,
+        partial: length < info.size,
+      };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '读取本地文件失败。' };
+    } finally {
+      if (handle) await handle.close().catch(() => undefined);
+    }
+  });
+
+  ipcMain.handle('integration:fetch-network', async (_event, input) => {
+    try {
+      return { ok: true, ...(await fetchIntegrationResource(input)) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '读取网络数据源失败。' };
     }
   });
 
@@ -450,6 +620,7 @@ function resolveInsideDist(pathname) {
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.map': 'application/json; charset=utf-8',

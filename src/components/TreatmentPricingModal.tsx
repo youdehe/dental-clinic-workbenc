@@ -262,7 +262,9 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
       manual,
       valid,
       unitPriceFen: valid ? (manual ? Math.round(numericPrice * 100) : catalogFen) : undefined,
-      reason: draft?.reason === undefined ? base?.manualPriceReason?.trim() ?? '' : draft.reason.trim(),
+      reason: draft?.reason === undefined
+        ? typeof base?.manualPriceReason === 'string' ? base.manualPriceReason.trim() : ''
+        : typeof draft.reason === 'string' ? draft.reason.trim() : '',
     };
   };
 
@@ -832,7 +834,7 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
                               }} />本次自主定价</label> : null}
                               {manual ? <span className="txp-manual-fields">
                                 <input aria-label={`${item.name}本次自主单价`} type="number" min="0" step="0.01" value={manualDrafts[item.key]?.price ?? String(item.price)} disabled={saving} onChange={(event) => { invalidateChargeSubmission(); updateManualDrafts((before) => ({ ...before, [item.key]: { ...before[item.key], enabled: true, price: event.target.value, reason: before[item.key]?.reason ?? '' } })); }} />
-                                <input aria-label={`${item.name}自主定价原因`} value={manualDrafts[item.key]?.reason ?? base.manualPriceReason ?? ''} placeholder="定价原因（必填）" disabled={saving} onChange={(event) => { invalidateChargeSubmission(); updateManualDrafts((before) => ({ ...before, [item.key]: { ...before[item.key], enabled: true, price: before[item.key]?.price ?? String(item.unitPriceFen / 100), reason: event.target.value } })); }} />
+                                <input aria-label={`${item.name}自主定价原因`} value={pricing.reason} placeholder="定价原因（必填）" disabled={saving} onChange={(event) => { invalidateChargeSubmission(); updateManualDrafts((before) => ({ ...before, [item.key]: { ...before[item.key], enabled: true, price: before[item.key]?.price ?? String(item.unitPriceFen / 100), reason: event.target.value } })); }} />
                               </span> : null}
                               {manual && pricing.valid && pricing.unitPriceFen !== undefined && item.purchasePriceFen !== undefined
                                 && pricing.unitPriceFen !== item.purchasePriceFen ? <span className="warning txp-cost-variance">

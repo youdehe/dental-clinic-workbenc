@@ -64,7 +64,8 @@ function daysSince(value?: string) {
 }
 
 export function FinanceTaxPanel({ fromKey, toKey, previousFrom, previousTo, rangeValid }: FinanceTaxPanelProps) {
-  const { currentUser, isAdmin } = useSession();
+  const { currentUser, can } = useSession();
+  const isAdmin = can('action.taxManage');
   const { toast } = useToast();
   const [view, setView] = useState<TaxView>('risks');
   const [profile, setProfile] = useState<TaxProfile | undefined>();

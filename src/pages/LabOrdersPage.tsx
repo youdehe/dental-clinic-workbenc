@@ -12,6 +12,7 @@ import { Badge, Button, Card, EmptyState, Field, Modal, Metric, Notice, useToast
 import { PatientSelect } from '@/components/PatientSelect';
 import { AppointmentDrawer } from '@/components/AppointmentDrawer';
 import { LabOrderItemCards } from '@/components/LabOrderItemCards';
+import { LabOrderPipeline } from '@/components/LabOrderPipeline';
 import { LabOrderItemsEditor, type LabOrderItemsEditorHandle } from '@/components/LabOrderItemsEditor';
 import { LabDateValue, LabProgressRecordModal, type LabProgressRecordTarget } from '@/components/LabTaskAnalytics';
 import { DateTimePicker } from '@/components/DateTimePicker';
@@ -209,6 +210,8 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
   const factorySignedAt = progressEvents
     .filter((event) => event.action === 'FACTORY_SIGNED')
     .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))[0]?.occurredAt;
+  const reworkEventCount = progressEvents.filter((event) => event.action === 'REWORK').length;
+  const reworkTotal = Math.max(reworkEventCount, selectedOrder?.rework ? 1 : 0);
 
   const openCreate = () => { setEditing(null); setFormOpen(true); setProgressRecord(null); };
   const openEdit = (order: LabOrder) => {
@@ -381,31 +384,38 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
       <h1 className="sr-only">技加工总览</h1>
       <Card className="lab-toolbar-card">
         <div className="lab-toolbar">
-          <div className="search-input lab-search">
-            <Search size={15} />
-            <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="加工单号 / 患者 / 项目 / 牙位" aria-label="搜索加工单" />
+          <div className="lab-toolbar-filters">
+            <div className="search-input lab-search">
+              <Search size={15} />
+              <input className="input" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索单号、患者、项目或牙位" aria-label="搜索加工单" />
+              {keyword && <button type="button" className="lab-search-clear" aria-label="清空搜索" onClick={() => setKeyword('')}><X size={13} /></button>}
+            </div>
+            <select className="select" value={labFilter} onChange={(event) => setLabFilter(event.target.value)} aria-label="加工所筛选">
+              <option value="ALL">全部加工所</option>
+              {labs.map((lab) => <option key={lab} value={lab}>{lab}</option>)}
+            </select>
+            <select className="select lab-status-filter" value={statusFilter} onChange={(event) => {
+              const next = event.target.value as 'ALL' | LabOrderStatus;
+              setStatusFilter(next); setStageStatuses(null); setActiveStage(null); setActiveOnly(false); setAttentionOnly(false);
+              if (next === 'CANCELLED') setShowCancelled(true);
+            }} aria-label="加工状态筛选">
+              <option value="ALL">全部状态</option>
+              {KANBAN_STATUSES.map((status) => <option key={status} value={status}>{LAB_STATUS_LABELS[status]}</option>)}
+              <option value="CANCELLED">已取消</option>
+            </select>
           </div>
-          <select className="select" value={labFilter} onChange={(event) => setLabFilter(event.target.value)} aria-label="加工所筛选">
-            <option value="ALL">全部加工所</option>
-            {labs.map((lab) => <option key={lab} value={lab}>{lab}</option>)}
-          </select>
-          <select className="select lab-status-filter" value={statusFilter} onChange={(event) => {
-            const next = event.target.value as 'ALL' | LabOrderStatus;
-            setStatusFilter(next); setStageStatuses(null); setActiveStage(null); setActiveOnly(false); setAttentionOnly(false);
-            if (next === 'CANCELLED') setShowCancelled(true);
-          }} aria-label="加工状态筛选">
-            <option value="ALL">全部状态</option>
-            {KANBAN_STATUSES.map((status) => <option key={status} value={status}>{LAB_STATUS_LABELS[status]}</option>)}
-            <option value="CANCELLED">已取消</option>
-          </select>
-          <label className="checkbox-line"><input type="checkbox" checked={overdueOnly} onChange={(event) => { setOverdueOnly(event.target.checked); setAttentionOnly(false); if (event.target.checked) { setDueSoonOnly(false); setActiveOnly(false); } }} />仅看逾期</label>
-          <label className="checkbox-line"><input type="checkbox" checked={showCancelled || statusFilter === 'CANCELLED'} onChange={(event) => { setShowCancelled(event.target.checked); if (!event.target.checked && statusFilter === 'CANCELLED') setStatusFilter('ALL'); }} />含已取消</label>
-          <Button variant="ghost" size="sm" onClick={resetFilters} disabled={!hasActiveFilters}>重置</Button>
-          <div className="lab-view-switch">
-            <button type="button" className={view === 'board' ? 'active' : ''} onClick={() => setView('board')}><LayoutGrid size={13} />进度看板</button>
-            <button type="button" className={view === 'list' ? 'active' : ''} onClick={() => setView('list')}><List size={13} />列表</button>
+          <div className="lab-toolbar-options">
+            <label className={`lab-check-chip${overdueOnly ? ' is-active' : ''}`}><input type="checkbox" checked={overdueOnly} onChange={(event) => { setOverdueOnly(event.target.checked); setAttentionOnly(false); if (event.target.checked) { setDueSoonOnly(false); setActiveOnly(false); } }} /><AlertTriangle size={13} />仅看逾期</label>
+            <label className={`lab-check-chip${showCancelled || statusFilter === 'CANCELLED' ? ' is-active' : ''}`}><input type="checkbox" checked={showCancelled || statusFilter === 'CANCELLED'} onChange={(event) => { setShowCancelled(event.target.checked); if (!event.target.checked && statusFilter === 'CANCELLED') setStatusFilter('ALL'); }} />含已取消</label>
+            <Button variant="ghost" size="sm" onClick={resetFilters} disabled={!hasActiveFilters}>重置</Button>
           </div>
-          <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>新建加工单</Button>
+          <div className="lab-toolbar-actions">
+            <div className="lab-view-switch" role="group" aria-label="加工单显示方式">
+              <button type="button" className={view === 'board' ? 'active' : ''} aria-pressed={view === 'board'} onClick={() => setView('board')}><LayoutGrid size={13} />进度看板</button>
+              <button type="button" className={view === 'list' ? 'active' : ''} aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={13} />列表</button>
+            </div>
+            <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>新建加工单</Button>
+          </div>
         </div>
       </Card>
 
@@ -664,15 +674,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
           </div>
 
           {selectedOrder.status !== 'CANCELLED' ? (
-            <div className="lab-progress lab-progress-large">
-              {STEP_LABELS.map((label, index) => {
-                const currentStep = KANBAN_STATUSES.indexOf(selectedOrder.status);
-                return <div key={label} className={`lab-step ${index <= currentStep ? 'reached' : ''} ${index < currentStep ? 'passed' : ''} ${index === currentStep ? 'current' : ''}`}>
-                  <span className="lab-step-marker">{index < currentStep ? <Check size={10} /> : <i />}</span>
-                  <span className="lab-step-label">{label}</span>
-                </div>;
-              })}
-            </div>
+            <LabOrderPipeline order={selectedOrder} reworkCount={reworkEventCount} large />
           ) : <Notice tone="gray">该加工单已取消：{selectedOrder.cancelReason || '未填写原因'}。取消时间 <LabDateValue value={selectedOrder.cancelledAt} withTime />。</Notice>}
 
           <div className="lab-detail-facts">
@@ -685,7 +687,7 @@ export function LabOrdersPage({ detailOrderId, onDetailClose }: {
             <div><span>预计交期</span><strong><LabDateValue value={selectedOrder.expectedAt} missing="未填写" /></strong></div>
             <div><span>发货形式</span><strong>{orderDeliveryText(selectedOrder) || '未记录'}</strong></div>
             <div><span>项目数量</span><strong>{labOrderItems(selectedOrder).length} 项 / 共 {labOrderQuantity(selectedOrder)} 件</strong></div>
-            <div><span>是否返工</span><strong>{progressEvents.filter((event) => event.action === 'REWORK').length || (selectedOrder.rework ? 1 : 0) ? `${Math.max(progressEvents.filter((event) => event.action === 'REWORK').length, selectedOrder.rework ? 1 : 0)} 次` : '无返工登记'}</strong></div>
+            <div><span>是否返工</span><strong>{reworkTotal ? `${reworkTotal} 次` : '无返工登记'}</strong></div>
             <div><span>寄出时间</span><strong><LabDateValue value={selectedOrder.sentAt} withTime /></strong></div>
             <div><span>加工厂签收</span><strong><LabDateValue value={factorySignedAt} withTime /></strong></div>
             <div><span>诊所收回时间</span><strong><LabDateValue value={selectedOrder.receivedAt} withTime /></strong></div>
@@ -748,11 +750,13 @@ function progressActionLabel(action: string, from?: LabOrderStatus, to?: LabOrde
 }
 
 export function LabOrderFormModal({
-  open, order, presetPatientId, presetEncounterId, presetDentistId, backdropClassName, onClose, onSaved,
+  open, order, presetPatientId, presetEncounterId, presetDentistId, presetTeeth, backdropClassName, onClose, onSaved,
 }: {
   open: boolean;
   order: LabOrder | null;
   backdropClassName?: string;
+  /** 从病历新建加工单时，自动带入病历中各牙位行的选择，仍可修改。 */
+  presetTeeth?: string[];
   /** 在患者详情页新建时直接带入该患者，避免二次选择 */
   presetPatientId?: string;
   /** 从电子病历进入时锁定本次就诊，确保加工单与病历使用同一条就诊关联。 */
@@ -862,7 +866,7 @@ export function LabOrderFormModal({
     onClose={onClose}
     title={order ? `编辑 ${order.orderNo}` : presetEncounterId ? '添加加工单' : '新建技加工单'}
     description={presetEncounterId
-      ? '加工单将自动关联本次患者、就诊与电子病历；保存后可在病历底部和技加工模块查看。'
+      ? `加工单将自动关联本次患者、就诊与电子病历${presetTeeth?.length ? `；牙位已按病历自动带入（${presetTeeth.join('、')}），可直接修改` : ''}；保存后可在病历底部和技加工模块查看。`
       : '带 * 为必填项；患者可暂不关联，后续在就诊或资料核对时补充。'}
     width={940}
     className="lab-order-modal"
@@ -943,6 +947,7 @@ export function LabOrderFormModal({
         key={order?.id ?? `new-${open ? 'open' : 'closed'}`}
         ref={itemsEditorRef}
         initialItems={initialItems}
+        initialTeeth={presetTeeth}
       />
 
       <section className="lab-form-section">

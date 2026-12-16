@@ -3,7 +3,7 @@ import type {
 } from '@/domain/routine';
 import { db } from '@/data/db';
 import { createId, nowIso, sha256 } from './id';
-import { baseFields, BusinessError, requireActor } from './repository';
+import { baseFields, BusinessError, requireActor, requirePermission } from './repository';
 import { recordAudit } from './audit';
 
 const DAY_MS = 86_400_000;
@@ -126,6 +126,36 @@ export function routineTaskState(task: RoutineTask, today: string): 'DONE' | 'SK
   return 'PENDING';
 }
 
+export interface RoutineBriefSummary {
+  overdue: number;
+  pending: number;
+  dueSoon: number;
+  doneToday: number;
+  reportsPending: number;
+  topTasks: RoutineTask[];
+}
+
+/** 工作台只展示摘要和最重要的几条；完整筛选、办理与档案在例行工作页。 */
+export function summarizeRoutineBrief(tasks: RoutineTask[], today: string): RoutineBriefSummary {
+  const active = tasks.filter((task) => !task.deletedAt);
+  const pending = active.filter((task) => task.status === 'PENDING');
+  const withState = pending.map((task) => ({ task, state: routineTaskState(task, today) }));
+  const rank = { OVERDUE: 0, DUE_SOON: 1, PENDING: 2 } as Record<string, number>;
+  withState.sort((left, right) => (
+    rank[left.state] - rank[right.state]
+    || left.task.dueDate.localeCompare(right.task.dueDate)
+    || left.task.title.localeCompare(right.task.title, 'zh-CN')
+  ));
+  return {
+    overdue: withState.filter((item) => item.state === 'OVERDUE').length,
+    pending: pending.length,
+    dueSoon: withState.filter((item) => item.state === 'DUE_SOON').length,
+    doneToday: active.filter((task) => task.status === 'DONE' && task.completedDate === today).length,
+    reportsPending: pending.filter((task) => task.category === 'REPORT').length,
+    topTasks: withState.slice(0, 3).map((item) => item.task),
+  };
+}
+
 export const DEFAULT_ROUTINE_TEMPLATES: Array<Pick<RoutineTaskTemplate, 'name' | 'category' | 'frequency' | 'dueOffsetDays' | 'leadDays' | 'instructions' | 'requiredEvidence'>> = [
   { name: '诊疗区域清洁消毒记录', category: 'INFECTION', frequency: 'DAILY', dueOffsetDays: 0, leadDays: 1, instructions: '按门诊院感制度记录诊室、牙椅台面、接触表面清洁消毒及异常处理；消毒剂名称、浓度/时间和执行人应可追溯。', requiredEvidence: false },
   { name: '器械清洗、打包与灭菌记录', category: 'INFECTION', frequency: 'DAILY', dueOffsetDays: 0, leadDays: 1, instructions: '核对清洗、包装、灭菌批次、物理/化学监测及放行情况；不合格批次按制度召回、停用并上报。', requiredEvidence: true },
@@ -159,8 +189,7 @@ export async function ensureRoutineTemplates(actorId?: string): Promise<void> {
 }
 
 export async function saveRoutineTemplate(input: RoutineTemplateInput, actorId: string, id?: string): Promise<RoutineTaskTemplate> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可以维护周期工作模板。');
+  await requirePermission(actorId, 'action.routineManage', '仅门诊管理员或被单独授权的员工可以维护周期工作模板。');
   const name = input.name.trim();
   if (!name) throw new BusinessError('NAME_REQUIRED', '请填写工作事项名称。');
   if (!Number.isInteger(input.dueOffsetDays) || input.dueOffsetDays < -31 || input.dueOffsetDays > 60) {

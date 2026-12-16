@@ -4,7 +4,7 @@ import type {
 } from '@/domain/types';
 import { downloadBlob, nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
-import { BusinessError, queueUpsert } from './repository';
+import { BusinessError, queueUpsert, requirePermission } from './repository';
 import { savePatient, type EncounterInput, saveEncounter } from './patientService';
 import { parseAmountToFen, saveFinanceTransaction } from './financeService';
 import { saveFollowUp } from './followUpService';
@@ -841,6 +841,7 @@ export async function analyzeImport(
 }
 
 export async function commitImport(preview: ImportPreview, actorId: string): Promise<ImportResult> {
+  await requirePermission(actorId, 'action.dataManage', '当前员工没有批量导入数据权限。');
   const result: ImportResult = { created: 0, skipped: 0, failed: [] };
   for (const row of preview.rows) {
     if (row.status === 'SKIP') { result.skipped += 1; continue; }

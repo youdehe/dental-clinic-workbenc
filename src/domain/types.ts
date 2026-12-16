@@ -36,6 +36,10 @@ export interface BaseEntity {
 
 export type UserRole = 'ADMIN' | 'DENTIST' | 'ASSISTANT' | 'RECEPTION' | 'QUALITY';
 
+export interface UserPermissionOverrides {
+  [permissionKey: string]: boolean | undefined;
+}
+
 export interface User extends BaseEntity {
   name: string;
   role: UserRole;
@@ -43,6 +47,8 @@ export interface User extends BaseEntity {
   active: boolean;
   initials: string;
   color: string;
+  /** 仅保存与角色默认值不同的员工级授权；未设置时完全沿用角色权限。 */
+  permissionOverrides?: UserPermissionOverrides;
 }
 
 export interface Clinic extends BaseEntity {
@@ -120,7 +126,12 @@ export interface RecordPhraseDirectory extends BaseEntity {
   sortOrder: number;
 }
 
-export type ConsentCategory = '治疗通用' | '拔牙' | '根管' | '种植' | '正畸' | '牙周' | '修复' | '其他';
+export type ConsentCategory =
+  | '治疗通用' | '拔牙' | '根管' | '种植' | '正畸' | '牙周' | '修复'
+  | '儿童治疗' | '美白' | '麻醉' | '口腔手术' | '其他';
+
+export type ConsentReviewStatus = 'DRAFT' | 'REVIEWED';
+export type ConsentRecognitionMethod = 'MANUAL' | 'TEXT' | 'OCR' | 'MIXED' | 'SEED';
 
 /** 知情同意书文本模板，不代表患者已阅读、签署或医疗机构已审核。 */
 export interface ConsentTemplate extends BaseEntity {
@@ -129,6 +140,18 @@ export interface ConsentTemplate extends BaseEntity {
   version: string;
   content: string;
   active: boolean;
+  /** 来源 PDF 的页码，便于对照原件复核；手工模板为空。 */
+  sourcePages?: number[];
+  sourceFileName?: string;
+  recognitionMethod?: ConsentRecognitionMethod;
+  /** OCR / 外部导入草稿需人工逐条核对；REVIEWED 仅表示门诊内部复核，不代表法律审核。 */
+  reviewStatus?: ConsentReviewStatus;
+  /** 已移除原机构 Logo、页眉及中英文名，预览改用系统标识与诊所名称。 */
+  brandCleaned?: boolean;
+  /** 系统内置的项目默认草稿标识；用户删除后不重复补建。 */
+  defaultKey?: string;
+  /** 同一分类下新建同意书时优先引用的默认文本。 */
+  categoryDefault?: boolean;
 }
 
 export interface PeriodontalThresholds {
@@ -204,6 +227,29 @@ export interface PatientTag extends BaseEntity {
   note?: string;
   active: boolean;
   sortOrder: number;
+}
+
+/** 亲友关系称谓；`name` 与 `reverseName` 分别表示“对方是我的谁”和“我是对方的谁”。 */
+export interface FamilyRelationType extends BaseEntity {
+  name: string;
+  reverseName: string;
+  active: boolean;
+  sortOrder: number;
+  /** 系统首次提供的称谓仅用于初始化；门诊仍可改名、停用或删除未使用项。 */
+  isPreset?: boolean;
+}
+
+/**
+ * 两位患者之间的一条亲友绑定，只保存一个方向的原始记录。
+ * `relationName`：relativePatientId 是 patientId 的谁；`reverseRelationName` 为反向称谓。
+ */
+export interface PatientFamilyRelation extends BaseEntity {
+  patientId: ID;
+  relativePatientId: ID;
+  relationTypeId: ID;
+  relationName: string;
+  reverseRelationName: string;
+  note?: string;
 }
 
 export type EncounterStatus = 'BOOKED' | 'ARRIVED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
@@ -396,6 +442,8 @@ export interface ClinicalAsset extends BaseEntity {
   previewBlobId?: ID;
   objectName?: 'UPPER' | 'LOWER' | 'BITE' | 'OTHER';
   toothCodes?: string[];
+  /** 关联的病历字段（如辅助检查），用于在病历中直接查看对应影像。 */
+  recordField?: string;
   note?: string;
   errorMessage?: string;
   // 仅保存浏览器可解析图片/模型的本地对象 URL 所需关联，不把 URL 持久化。
@@ -440,13 +488,41 @@ export interface ReportVersion extends BaseEntity {
 }
 
 export type FollowUpStatus = 'PENDING' | 'DONE' | 'CANCELLED' | 'OVERDUE';
-export type FollowUpType = 'PERIODONTAL' | 'VISIT' | 'MATERIAL' | 'REPORT' | 'POST_OP';
+export type LegacyFollowUpType = 'PERIODONTAL' | 'VISIT' | 'MATERIAL' | 'REPORT' | 'POST_OP';
+/** 新版支持门诊自定义类型；旧编码继续兼容历史随访和 AI 动作。 */
+export type FollowUpType = LegacyFollowUpType | (string & {});
+export type FollowUpContactMethod = 'PHONE' | 'WECHAT' | 'SMS' | 'IN_PERSON' | 'OTHER';
+export type FollowUpOutcome = 'CONNECTED' | 'NO_ANSWER' | 'REJECTED' | 'APPOINTED' | 'NEEDS_FOLLOW_UP' | 'OTHER';
+
+export interface FollowUpConfigNode {
+  id: ID;
+  name: string;
+  sortOrder: number;
+  /** 内置类型对应旧五种编码，自定义类型为空。 */
+  legacyCode?: LegacyFollowUpType;
+  typeId?: ID;
+  projectId?: ID;
+}
+
+export interface FollowUpTypeSettings {
+  version: 1;
+  types: FollowUpConfigNode[];
+  projects: FollowUpConfigNode[];
+  contents: FollowUpConfigNode[];
+}
 
 export interface FollowUp extends BaseEntity {
   patientId: ID;
   encounterId?: ID;
   examId?: ID;
   type: FollowUpType;
+  /** 自定义配置 ID 与保存时的名称快照，历史记录不随后续字典改名。 */
+  typeId?: ID;
+  typeName?: string;
+  projectId?: ID;
+  projectName?: string;
+  contentId?: ID;
+  contentName?: string;
   dueDate: string;
   status: FollowUpStatus;
   assigneeId?: ID;
@@ -456,6 +532,13 @@ export interface FollowUp extends BaseEntity {
   cancelReason?: string;
   /** 实际回访人（执行回访的员工），未执行时为空。 */
   completedById?: ID;
+  contactMethod?: FollowUpContactMethod;
+  outcome?: FollowUpOutcome;
+  /** 改期仅修改计划时间，不代表已执行回访；保留最近一次改期原因和原时间。 */
+  rescheduledFrom?: string;
+  rescheduleReason?: string;
+  rescheduledAt?: string;
+  rescheduledById?: ID;
 }
 
 export type InventoryCategory =
@@ -575,6 +658,38 @@ export interface InventoryBatch extends BaseEntity {
   receivedAt: string;
   status: InventoryBatchStatus;
   note?: string;
+}
+
+export type InventoryRecognitionRuleKind = 'ITEM_ALIAS' | 'FIELD_CORRECTION';
+
+/** 图片识别后可被用户修正的物资身份字段；数量、批号、效期等随批次变化，不进入学习。 */
+export interface InventoryRecognitionFieldCorrections {
+  name?: string;
+  specification?: string;
+  unit?: string;
+  brand?: string;
+  manufacturer?: string;
+  approvalNo?: string;
+  barcode?: string;
+  category?: InventoryCategory;
+}
+
+/**
+ * 图片识别的人工修正记忆：把「识别原文 → 用户确认后的材料 / 字段」保存下来，
+ * 下次识别到同一材料时自动套用。仅保存文本与档案引用，不保存照片。
+ */
+export interface InventoryRecognitionRule extends BaseEntity {
+  /** 归一化后的识别原文（材料名称），用于下次识别匹配。 */
+  sourceKey: string;
+  kind: InventoryRecognitionRuleKind;
+  /** 未经修正的原始识别文本，便于人工核对学习来源。 */
+  rawText: string;
+  /** 用户确认入库后对应的库存物资 / 库房材料。 */
+  itemId?: ID;
+  materialId?: ID;
+  corrections?: InventoryRecognitionFieldCorrections;
+  hitCount: number;
+  lastMatchedAt?: string;
 }
 
 export type LabOrderStatus = 'DRAFT' | 'SENT' | 'IN_PRODUCTION' | 'READY_FOR_TRY_IN' | 'COMPLETED' | 'CANCELLED';
@@ -709,6 +824,44 @@ export interface LabFactoryPrice extends BaseEntity {
   active: boolean;
 }
 
+/** 月度加工厂对账：行记录只保存核对信息，不改写加工单状态或成本报价。 */
+export type LabReconciliationResult = 'UNCHECKED' | 'MATCHED' | 'DIFFERENCE' | 'FOLLOW_UP';
+
+export interface LabReconciliationLine {
+  /** 本店加工单 id；工厂账单额外项使用 external- 前缀的独立行 id。 */
+  id: string;
+  orderId?: ID;
+  orderNo: string;
+  patientName?: string;
+  itemName: string;
+  sentAt?: string;
+  localQuantity: number;
+  localEstimatedFen?: number;
+  /** 同一张加工单中尚未匹配报价的项目数，避免把部分估价当成完整成本。 */
+  localUnpricedItemCount?: number;
+  factoryOrderNo?: string;
+  factoryQuantity?: number;
+  /** 未填写表示尚未取得工厂金额，不能按 0 元处理。 */
+  factoryAmountFen?: number;
+  result: LabReconciliationResult;
+  differenceReason?: string;
+  resolutionNote?: string;
+}
+
+export interface LabReconciliation extends BaseEntity {
+  /** YYYY-MM，按加工单实际发出月份归集。 */
+  period: string;
+  factoryName: string;
+  factoryId?: ID;
+  status: 'DRAFT' | 'CONFIRMED';
+  lines: LabReconciliationLine[];
+  factoryStatementNo?: string;
+  factoryStatementTotalFen?: number;
+  differenceNote?: string;
+  confirmedAt?: string;
+  confirmedBy?: ID;
+}
+
 export type ChargeItemKind = 'SERVICE' | 'CONSUMABLE' | 'PRODUCT' | 'MEMBERSHIP' | 'OTHER' | 'UNCONFIRMED';
 export type ChargeReviewStatus = 'OFFICIAL' | 'CLINIC_CUSTOM' | 'NEEDS_REVIEW' | 'PRICE_PENDING';
 export type ChargePricingRole = 'BASE' | 'SURCHARGE' | 'REDUCTION' | 'EXTENSION';
@@ -773,6 +926,69 @@ export interface TreatmentItem extends BaseEntity {
   consumablePricingMode?: ConsumablePricingMode;
   manualPriceReason?: string;
   defaultQuantity?: number;
+}
+
+export type TechnicalPriceRegionId = 'TIANJIN' | 'LEGACY_IMPORT';
+
+/** 某收费项目在某一地区的当前参考价；与门诊当前售价分离。 */
+export interface TechnicalRegionalPrice extends BaseEntity {
+  regionId: TechnicalPriceRegionId;
+  treatmentItemId: ID;
+  level1PriceFen?: number;
+  level2PriceFen?: number;
+  level3PriceFen?: number;
+  sourceRow?: number;
+  sourceFileHash?: string;
+  referencePriceVersion?: string;
+  referencePriceUpdatedAt?: string;
+  pricingNote?: string;
+  exclusions?: string;
+  noticeId?: string;
+}
+
+export interface TechnicalPriceBatch extends BaseEntity {
+  regionId: TechnicalPriceRegionId;
+  version: string;
+  fileName: string;
+  fileHash: string;
+  actorId?: ID;
+  updated: number;
+  created: number;
+  skipped: number;
+  importedAt: string;
+  noticeId?: string;
+}
+
+export interface OfficialPriceAttachment {
+  name: string;
+  url: string;
+  fileType?: 'PDF' | 'XLSX' | 'XLS' | 'CSV' | 'OTHER';
+}
+
+export interface OfficialPriceNotice extends BaseEntity {
+  regionId: Extract<TechnicalPriceRegionId, 'TIANJIN'>;
+  sourceKey: string;
+  title: string;
+  publishedAt?: string;
+  executionDate?: string;
+  url: string;
+  attachments: OfficialPriceAttachment[];
+  firstSeenAt: string;
+  lastSeenAt: string;
+  readAt?: string;
+  importedBatchId?: ID;
+}
+
+export interface TechnicalPriceSyncState extends BaseEntity {
+  regionId: TechnicalPriceRegionId;
+  autoCheckEnabled: boolean;
+  intervalHours: number;
+  lastAttemptAt?: string;
+  lastSuccessAt?: string;
+  lastFailureAt?: string;
+  lastError?: string;
+  lastNewCount?: number;
+  lastCheckedUrl?: string;
 }
 
 /** 收费项目分类，可在「设置 → 收费项目 → 收费项目设置」左侧维护。 */
@@ -859,6 +1075,22 @@ export interface FinanceTransaction extends BaseEntity {
   /** 对应会员结算批次，便于从费用记录追溯余额、积分及冲正。 */
   settlementId?: ID;
   membershipId?: ID;
+  /** 支出票据、发票、付款截图等原始凭证元数据；文件实体存于 fileBlobs。 */
+  receipts?: FinanceReceiptAttachment[];
+}
+
+export interface FinanceReceiptAttachment {
+  id: ID;
+  blobId: ID;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  sha256?: string;
+  uploadedById?: ID;
+  uploadedAt: string;
+  /** 识别引擎仅用于追溯；不代表字段已经核验。 */
+  recognizedBy?: 'VISION' | 'OCR';
+  ocrText?: string;
 }
 
 export type ReceivableStatus = 'OPEN' | 'PARTIAL' | 'PAID' | 'VOID';

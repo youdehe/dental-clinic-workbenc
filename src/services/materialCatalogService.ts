@@ -2,7 +2,7 @@ import { db } from '@/data/db';
 import type { InventoryCategory, MaterialCatalogItem } from '@/domain/types';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 import { parseAmountToFen } from './financeService';
 import { DEFAULT_MATERIAL_CATALOG } from '@/domain/materialCatalogSeed';
 
@@ -82,7 +82,7 @@ export function parseMaterialImport(text: string): { rows: ParsedMaterialRow[]; 
 }
 
 export async function saveMaterial(input: MaterialInput, actorId: string): Promise<MaterialCatalogItem> {
-  await requireActor(actorId);
+  await requirePermission(actorId, 'action.materialManage', '当前员工无权新增或编辑库房材料目录。');
   const name = input.name.trim();
   if (!name) throw new BusinessError('MATERIAL_NAME_REQUIRED', '请填写材料 / 器材名称。');
   if (!input.unit.trim()) throw new BusinessError('MATERIAL_UNIT_REQUIRED', '请填写单位，如：支、盒、个。');
@@ -132,7 +132,7 @@ export async function saveMaterial(input: MaterialInput, actorId: string): Promi
 }
 
 export async function deleteMaterial(id: string, actorId: string): Promise<void> {
-  await requireActor(actorId);
+  await requirePermission(actorId, 'action.materialManage', '当前员工无权删除库房材料目录。');
   await db.transaction('rw', [db.materialCatalog, db.outbox, db.auditEvents], async () => {
     const before = await db.materialCatalog.get(id);
     if (!before) throw new BusinessError('MATERIAL_NOT_FOUND', '材料不存在，可能已被删除。');
@@ -151,7 +151,7 @@ export async function deleteMaterial(id: string, actorId: string): Promise<void>
 
 /** 批量导入：同分类 + 名称 + 规格视为同一条目，更新规格与参考价。 */
 export async function importMaterials(rows: ParsedMaterialRow[], actorId: string): Promise<{ created: number; updated: number }> {
-  await requireActor(actorId);
+  await requirePermission(actorId, 'action.materialManage', '当前员工无权批量导入库房材料目录。');
   if (!rows.length) throw new BusinessError('MATERIAL_IMPORT_EMPTY', '没有可导入的材料行。');
   return db.transaction('rw', [db.materialCatalog, db.outbox, db.auditEvents], async () => {
     const existing = await db.materialCatalog.toArray();
@@ -179,7 +179,7 @@ export async function importMaterials(rows: ParsedMaterialRow[], actorId: string
 
 /** 补充默认目录：只新增缺失条目，不覆盖门诊已修改的名称、规格、价格等字段。 */
 export async function restoreDefaultMaterials(actorId: string): Promise<{ created: number; skipped: number }> {
-  await requireActor(actorId);
+  await requirePermission(actorId, 'action.materialManage', '当前员工无权补充默认库房材料目录。');
   return db.transaction('rw', [db.materialCatalog, db.outbox, db.auditEvents], async () => {
     const existing = await db.materialCatalog.toArray();
     const keys = new Set(existing.map((item) => `${item.category}|${item.name}|${item.specification ?? ''}`));
@@ -206,10 +206,7 @@ export async function restoreDefaultMaterials(actorId: string): Promise<{ create
 
 /** 把目录条目同步为物资档案（同名同规格已存在时只关联，不重复建档）。 */
 export async function syncMaterialToInventory(id: string, actorId: string): Promise<{ itemId: string; created: boolean }> {
-  const actor = await requireActor(actorId);
-  if (actor.role === 'ASSISTANT' || actor.role === 'DENTIST') {
-    throw new BusinessError('FORBIDDEN', '仅前台、管理员或质控角色可同步物资档案。');
-  }
+  await requirePermission(actorId, 'action.materialSync', '当前员工没有将材料目录同步为库房物资档案的权限。');
   return db.transaction('rw', [db.materialCatalog, db.inventoryItems, db.outbox, db.auditEvents], async () => {
     const material = await db.materialCatalog.get(id);
     if (!material) throw new BusinessError('MATERIAL_NOT_FOUND', '材料不存在，可能已被删除。');

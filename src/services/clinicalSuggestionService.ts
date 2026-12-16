@@ -213,6 +213,60 @@ export interface RankedSuggestion extends SuggestionCandidate {
   score: number;
 }
 
+/** 代码补全式虚影：只从“输入词正好是候选开头”的项生成，避免光标后出现重复前缀。 */
+export function getInlineGhost(
+  suggestions: RankedSuggestion[],
+  query: string,
+  activeIndex = 0,
+): { candidate: RankedSuggestion; suffix: string; remaining: string; matchedLength: number; word: string } | null {
+  const prefix = query.trim();
+  if (prefix.length < 2) return null;
+  const lower = prefix.toLowerCase();
+  const active = suggestions[Math.min(activeIndex, suggestions.length - 1)];
+  const ordered = active ? [active, ...suggestions.filter((item) => item.id !== active.id)] : suggestions;
+  for (const candidate of ordered) {
+    let word = '';
+    let matchIndex = -1;
+    if (candidate.content.toLowerCase().startsWith(lower)) {
+      word = prefix;
+      matchIndex = 0;
+    } else {
+      // 从候选中定位用户输入的短词（支持“__ 牙开髓”这类占位符前缀），
+      // 取最后一次出现，保证“根管治疗后开髓”接续的是本次操作而不是前文。
+      const queryTail = prefix.slice(-Math.min(prefix.length, 12));
+      const directIndex = candidate.content.toLowerCase().lastIndexOf(queryTail.toLowerCase());
+      if (directIndex >= 0 && queryTail.length >= 2) {
+        word = queryTail;
+        matchIndex = directIndex;
+      } else if (candidate.matchedLength >= 2 && candidate.matchedLength <= 8) {
+        word = prefix.slice(-candidate.matchedLength);
+        matchIndex = candidate.content.toLowerCase().lastIndexOf(word.toLowerCase());
+      }
+    }
+    if (matchIndex < 0 || !word) continue;
+    const remainder = candidate.content.slice(matchIndex + word.length);
+    const suffix = nextCompletionChunk(remainder);
+    if (!suffix) continue;
+    return {
+      candidate, suffix, remaining: remainder,
+      matchedLength: word.length, word,
+    };
+  }
+  return null;
+}
+
+/** 长候选按逗号/分号/句号拆成可连续接受的小段；没有标点时限制单次预览长度。 */
+export function nextCompletionChunk(text: string, maxLength = 96): string {
+  const source = text.replace(/^\s+/, '');
+  if (!source) return '';
+  const stop = source.search(/[，,；;。]/);
+  if (stop >= 0 && stop < maxLength) return source.slice(0, stop + 1);
+  if (source.length <= maxLength) return source;
+  const slice = source.slice(0, maxLength);
+  const lastBreak = Math.max(slice.lastIndexOf('，'), slice.lastIndexOf(','), slice.lastIndexOf('；'), slice.lastIndexOf(';'));
+  return lastBreak >= 12 ? slice.slice(0, lastBreak + 1) : slice;
+}
+
 /** 按当前字段、已识别专科、输入关键词和来源优先级排序。 */
 export function getSuggestions(
   index: SuggestionCandidate[],
@@ -319,7 +373,7 @@ const BUILT_IN_SUGGESTIONS: BuiltInSuggestion[] = [
   { field: 'diagnosis', specialty: 'endodontics', content: '__ 牙慢性牙髓炎/慢性根尖周炎。' },
   { field: 'treatmentPlan', specialty: 'endodontics', content: '__ 牙去腐充填；若露髓或出现牙髓炎症状，行根管治疗后冠修复。' },
   { field: 'treatment', specialty: 'endodontics', content: '__ 牙去腐、垫底、光固化树脂充填，调咬合、抛光。' },
-  { field: 'treatment', specialty: 'endodontics', content: '__ 牙开髓、拔髓，根管预备与冲洗，封药后暂封。' },
+  { field: 'treatment', specialty: 'endodontics', content: '__ 牙开髓、拔髓，测定工作长度 __ mm，根管预备至 __ 号，冲洗、封药后暂封。' },
   { field: 'orders', specialty: 'endodontics', content: '治疗后 2 小时内避免进食，24 小时内避免患侧咀嚼硬物；如出现自发痛、夜间痛或咬合痛加重，请及时复诊。' },
 
   // 口腔修复

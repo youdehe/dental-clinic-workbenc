@@ -2,7 +2,7 @@ import { db } from '@/data/db';
 import type { AssetCategory, ClinicalAsset } from '@/domain/types';
 import { createId, nowIso, sha256 } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -17,6 +17,8 @@ export interface AssetInput {
   objectName?: ClinicalAsset['objectName'];
   note?: string;
   toothCodes?: string[];
+  /** 关联到具体病历字段（如 auxiliaryExam），便于病历内直接查看。 */
+  recordField?: string;
 }
 
 export function isSupportedLocalPreview(asset: ClinicalAsset): boolean {
@@ -71,6 +73,7 @@ export async function importClinicalAsset(input: AssetInput, actorId: string): P
     blobId,
     objectName: input.objectName,
     toothCodes: input.toothCodes,
+    recordField: input.recordField || undefined,
     note: input.note?.trim() || undefined,
   };
   await db.transaction('rw', db.assets, db.fileBlobs, db.outbox, db.auditEvents, async () => {
@@ -119,11 +122,30 @@ export async function matchAssetToPatient(
   await recordAudit({ actorId, action: 'UPDATE', entityType: 'ClinicalAsset', entityId: assetId, summary: `将资料 ${asset.fileName} 关联至 ${patient.name}`, before: asset, after: updated });
 }
 
+/** 把已有影像关联到病历字段（传 undefined 取消关联），用于辅助检查引用本次影像。 */
+export async function linkAssetToRecordField(
+  assetId: string,
+  recordField: string | undefined,
+  actorId: string,
+): Promise<void> {
+  await requireActor(actorId);
+  const asset = await db.assets.get(assetId);
+  if (!asset || asset.deletedAt) throw new BusinessError('NOT_FOUND', '影像不存在或已移除。');
+  const updated: ClinicalAsset = {
+    ...asset, recordField: recordField || undefined,
+    updatedAt: nowIso(), syncVersion: asset.syncVersion + 1,
+  };
+  await db.assets.put(updated);
+  await queueUpsert('ClinicalAsset', updated);
+  await recordAudit({
+    actorId, action: 'UPDATE', entityType: 'ClinicalAsset', entityId: assetId,
+    summary: recordField ? `将影像 ${asset.fileName} 关联到病历` : `取消影像 ${asset.fileName} 的病历关联`,
+    before: { recordField: asset.recordField }, after: { recordField: updated.recordField },
+  });
+}
+
 export async function removeAsset(assetId: string, reason: string, actorId: string): Promise<void> {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN' && !['DENTIST', 'ASSISTANT'].includes(actor.role)) {
-    throw new BusinessError('FORBIDDEN', '当前角色无权删除资料。');
-  }
+  await requirePermission(actorId, 'action.assetDelete', '当前员工没有删除影像或临床资料的权限。');
   if (!reason.trim()) throw new BusinessError('REASON_REQUIRED', '移除资料必须填写原因；医疗原件将保留审计标记。');
   const asset = await db.assets.get(assetId);
   if (!asset) return;

@@ -26,6 +26,7 @@ export interface FinanceTransactionInput {
   cashEffect?: boolean;
   settlementId?: string;
   membershipId?: string;
+  receipts?: FinanceTransaction['receipts'];
 }
 
 export const FINANCE_TYPE_LABELS: Record<FinanceTransactionType, string> = {
@@ -163,6 +164,7 @@ export async function saveFinanceTransaction(input: FinanceTransactionInput, act
       cashEffect: input.cashEffect ?? true,
       settlementId: optional(input.settlementId),
       membershipId: optional(input.membershipId),
+      receipts: input.receipts ?? before?.receipts ?? [],
     };
     const saved: FinanceTransaction = before ? {
       ...before,

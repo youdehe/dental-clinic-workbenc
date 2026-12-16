@@ -46,6 +46,17 @@ export function ageFromBirthDate(birthDate?: string, recordedAge?: number, now =
   return age >= 0 && age < 130 ? age : null;
 }
 
+export const CHILD_TAG = '儿童';
+export const SENIOR_TAG = '老年人';
+
+/** 按年龄派生的展示标签：小于 14 岁为儿童，60 岁及以上为老年人；不写入患者标签库，随年龄自动变化。 */
+export function ageGroupTags(age: number | null): string[] {
+  if (age === null) return [];
+  if (age < 14) return [CHILD_TAG];
+  if (age >= 60) return [SENIOR_TAG];
+  return [];
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];

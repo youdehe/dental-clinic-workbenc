@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import dayjs from 'dayjs';
 import {
-  ArrowUpRight, Download, Pencil, Plus, ReceiptText, Search, WalletCards,
+  ArrowUpRight, Download, FileImage, Pencil, Plus, ReceiptText, Search, WalletCards,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type { FinanceTransaction } from '@/domain/types';
@@ -21,6 +21,7 @@ import { Badge, Button, Card, EmptyState, Field, Modal, Notice, PageHeader, useT
 import { DonutChart, TrendChart } from '@/components/charts';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { csvCell, FinanceFormModal } from './FinancePage';
+import { ExpenseReceiptList } from '@/components/ExpenseReceiptUploader';
 
 type RangePreset = 'month' | '30' | '90' | 'year' | 'custom';
 const PAGE_LIMIT = 80;
@@ -55,6 +56,7 @@ export default function ExpensesPage() {
   const [voidReason, setVoidReason] = useState('');
   const [voidError, setVoidError] = useState('');
   const [voiding, setVoiding] = useState(false);
+  const [receiptTarget, setReceiptTarget] = useState<FinanceTransaction | null>(null);
 
   const range = useMemo(() => {
     const today = dayjs();
@@ -265,7 +267,7 @@ export default function ExpensesPage() {
             {filtered.slice(0, PAGE_LIMIT).map((item) => <tr key={item.id} className={item.status === 'VOID' ? 'row-inactive' : ''}>
               <td className="finance-date-cell"><strong>{item.occurredAt}</strong><span className="mono">{item.transactionNo}</span></td>
               <td><Badge tone="orange"><ArrowUpRight size={11} />支出</Badge><div className="cell-secondary">{categoryLabel(item.category)}</div></td>
-              <td><strong>{item.summary}</strong><div className="cell-secondary">{[item.counterparty, item.referenceNo && `关联 ${item.referenceNo}`].filter(Boolean).join(' · ') || '—'}</div>{item.note && <div className="cell-secondary">{item.note}</div>}</td>
+              <td><strong>{item.summary}</strong><div className="cell-secondary">{[item.counterparty, item.referenceNo && `关联 ${item.referenceNo}`].filter(Boolean).join(' · ') || '—'}</div>{item.note && <div className="cell-secondary">{item.note}</div>}{!!item.receipts?.length && <button type="button" className="expense-receipt-link" onClick={() => setReceiptTarget(item)}><FileImage size={12} />票据 {item.receipts.length} 张</button>}</td>
               <td>{item.paymentMethodLabel || FINANCE_PAYMENT_LABELS[item.paymentMethod]}</td>
               <td className="number-cell finance-amount expense-text">−{formatMoneyFen(item.amountFen)}</td>
               <td>{item.status === 'ACTIVE' ? <Badge tone="green">有效</Badge> : <Badge tone="gray">已作废</Badge>}{item.status === 'VOID' && <div className="cell-secondary" title={item.voidReason}>{item.voidReason}</div>}</td>
@@ -300,6 +302,12 @@ export default function ExpensesPage() {
       onClose={() => setFormOpen(false)}
       onSaved={() => { setFormOpen(false); toast(editing ? '支出记录已更新' : '支出已登记，汇总与财务分析已同步'); }}
     />
+
+    <Modal open={!!receiptTarget} onClose={() => setReceiptTarget(null)} title="支出票据与原始凭证" width={680}
+      description={receiptTarget ? `${receiptTarget.transactionNo} · ${receiptTarget.summary} · ${formatMoneyFen(receiptTarget.amountFen)} 元` : undefined}
+      footer={<Button variant="primary" onClick={() => setReceiptTarget(null)}>关闭</Button>}>
+      {receiptTarget && <ExpenseReceiptList receipts={receiptTarget.receipts ?? []} />}
+    </Modal>
 
     <Modal open={!!voidTarget} onClose={() => setVoidTarget(null)} title="作废支出记录" width={500}
       description={voidTarget ? `${voidTarget.transactionNo} · ${voidTarget.summary} · ${formatMoneyFen(voidTarget.amountFen)} 元` : undefined}

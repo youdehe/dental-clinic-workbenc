@@ -96,7 +96,7 @@ function looksLikeDicom(file: File): boolean {
   return file.size > 132;
 }
 
-async function readDicomIdentity(file: File): Promise<{ name?: string; code?: string; examinedAt?: string; description?: string } | undefined> {
+export async function readDicomIdentity(file: File): Promise<{ name?: string; code?: string; examinedAt?: string; description?: string } | undefined> {
   if (!looksLikeDicom(file)) return undefined;
   try {
     // 读取到患者出生日期即可停止；检查日期、描述、姓名和编号均在该标签之前，无需解析像素数据。
@@ -143,7 +143,8 @@ function findPathPatientIds(patients: Patient[], relativePath: string): string[]
   const ids = new Set<string>();
   for (const patient of patients) {
     if (patient.deletedAt || patient.status === 'MERGED') continue;
-    const names = [patient.name, patient.chartNo].filter((value) => value && value.length >= 2);
+    const names = [patient.name, patient.chartNo, patient.sourcePatientId]
+      .filter((value): value is string => Boolean(value && value.length >= 2));
     if (names.some((value) => path.includes(value.toLocaleLowerCase('zh-CN')))) ids.add(patient.id);
   }
   return [...ids];

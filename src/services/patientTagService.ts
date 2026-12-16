@@ -2,14 +2,13 @@ import { db } from '@/data/db';
 import type { PatientTag } from '@/domain/types';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 
 /** 标签可选颜色；与患者列表徽标保持一致的低饱和色板。 */
 export const PATIENT_TAG_COLORS = ['#12b3b3', '#3f8cff', '#f0a020', '#e5484d', '#8b5cf6', '#5bbf6a', '#7a8b99', '#d96a9a'];
 
 async function assertAdmin(actorId: string) {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可修改标签。');
+  await requirePermission(actorId, 'action.tagManage', '仅门诊管理员或被单独授权的员工可修改标签。');
 }
 
 export interface PatientTagInput {

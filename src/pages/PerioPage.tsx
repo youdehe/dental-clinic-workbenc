@@ -36,7 +36,8 @@ export function PerioDetailPage() {
   const { examId = '' } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { currentUser, users, canConfirmPerio } = useSession();
+  const { currentUser, users, canConfirmPerio, can } = useSession();
+  const canVoidConfirmed = can('action.perioVoidConfirmed');
   const { toast } = useToast();
   const [exam, setExam] = useState<PeriodontalExam>();
   const [teeth, setTeeth] = useState<ToothRecord[]>([]);
@@ -388,7 +389,7 @@ export function PerioDetailPage() {
         {exam.status === 'PENDING_CONFIRM' && canConfirmPerio && <Button size="sm" onClick={() => setReturnOpen(true)}>退回修订</Button>}
         {exam.status === 'PENDING_CONFIRM' && canConfirmPerio && <Button size="sm" variant="primary" icon={<ShieldCheck size={14} />} loading={actionLoading} onClick={confirm}>确认检查</Button>}
         {exam.status === 'CONFIRMED' && <Button size="sm" variant="primary" icon={<GitCompareArrows size={14} />} onClick={() => setRevisionOpen(true)}>修订</Button>}
-        {!['VOID'].includes(exam.status) && canConfirmPerio && <Button size="sm" variant="ghost" onClick={() => setVoidOpen(true)}>作废</Button>}
+        {!['VOID'].includes(exam.status) && canConfirmPerio && (exam.status !== 'CONFIRMED' || canVoidConfirmed) && <Button size="sm" variant="ghost" onClick={() => setVoidOpen(true)}>作废</Button>}
       </div>
     </div>
 

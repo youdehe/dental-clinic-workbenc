@@ -98,7 +98,9 @@ async function prepareLabItemImage(file: File): Promise<LabOrderItemImageInput> 
 /** 一张加工单中的多项目录入：选牙位 → 填当前修复体 → 添加 → 下方小牙位卡片。 */
 export const LabOrderItemsEditor = forwardRef<LabOrderItemsEditorHandle, {
   initialItems: LabOrderItem[];
-}>(function LabOrderItemsEditor({ initialItems }, ref) {
+  /** 新建加工单时从病历带入的牙位，仅作为默认值，用户仍可修改或清空。 */
+  initialTeeth?: string[];
+}>(function LabOrderItemsEditor({ initialItems, initialTeeth }, ref) {
   const [items, setItems] = useState<LabOrderItemInput[]>(initialItems);
   const [draft, setDraft] = useState<LabOrderItemInput>(blankItem);
   const [editing, setEditing] = useState(false);
@@ -113,10 +115,14 @@ export const LabOrderItemsEditor = forwardRef<LabOrderItemsEditorHandle, {
 
   useEffect(() => {
     setItems(initialItems);
-    setDraft(blankItem());
+    // 新建单据时把病历牙位带入当前项目，已录入项目或编辑历史单时不覆盖。
+    const seededTeeth = initialItems.length ? [] : (initialTeeth ?? []);
+    setDraft({ ...blankItem(), toothCodes: seededTeeth.length ? seededTeeth.join('、') : undefined });
     setEditing(false);
     setError('');
-  }, [initialItems]);
+    // 牙位以拼接值作为依赖，避免调用方每次渲染传入新数组导致重置。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialItems, initialTeeth?.join('、')]);
 
   const patch = (values: Partial<LabOrderItemInput>) => {
     setDraft((current) => ({ ...current, ...values }));

@@ -3,6 +3,7 @@ import type {
   EncounterStatus,
   ExamStatus,
   ExamType,
+  FollowUp,
   FollowUpStatus,
   FollowUpType,
   Gender,
@@ -78,10 +79,13 @@ export const REPORT_STATUS: Record<ReportStatus, { label: string; tone: string }
   REVOKED: { label: '已撤回', tone: 'red' },
   VOID: { label: '已作废', tone: 'red' },
 };
-export const FOLLOW_UP_TYPE_LABELS: Record<FollowUpType, string> = {
+export const FOLLOW_UP_TYPE_LABELS: Partial<Record<FollowUpType, string>> & Record<string, string> = {
   PERIODONTAL: '牙周复查随访', VISIT: '就诊回访', MATERIAL: '资料/修复回访', REPORT: '报告沟通随访',
   POST_OP: '术后回访',
 };
+export function followUpTypeLabel(followUp: Pick<FollowUp, 'type' | 'typeName'>): string {
+  return followUp.typeName || FOLLOW_UP_TYPE_LABELS[followUp.type] || followUp.type || '未分类';
+}
 export const FOLLOW_UP_STATUS: Record<FollowUpStatus, { label: string; tone: string }> = {
   PENDING: { label: '待随访', tone: 'orange' },
   DONE: { label: '已完成', tone: 'green' },

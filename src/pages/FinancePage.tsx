@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import {
-  ArrowDownRight, ArrowUpRight, Download, Pencil, Plus, Search,
+  ArrowDownRight, ArrowUpRight, Camera, Download, FileImage, LoaderCircle, Pencil, Plus, ScanText, Search, Trash2,
 } from 'lucide-react';
 import { db } from '@/data/db';
 import type {
@@ -21,11 +21,13 @@ import { recordAudit } from '@/services/audit';
 import { dateKeyLocal, downloadBlob, formatDate, todayLocal } from '@/services/id';
 import { PatientSelect } from '@/components/PatientSelect';
 import {
-  Badge, Button, Card, EmptyState, Field, Modal, Notice, PageHeader, Tabs, useToast,
+  Badge, Button, Card, EmptyState, Field, Modal, Notice, PageHeader, useToast,
 } from '@/components/ui';
 import { FinanceReportPanel, type FinanceReportView } from '@/components/FinanceReportPanel';
 import { FinanceTaxPanel } from '@/components/FinanceTaxPanel';
 import { DateTimePicker } from '@/components/DateTimePicker';
+import { ExpenseReceiptUploader } from '@/components/ExpenseReceiptUploader';
+import { storeExpenseReceipts, type ExpenseReceiptDraft, type PendingExpenseReceipt } from '@/services/expenseReceiptService';
 
 type RangePreset = 'month' | '30' | '90' | 'year' | 'custom';
 type TypeFilter = 'ALL' | FinanceTransactionType;
@@ -101,16 +103,18 @@ export function csvCell(value: unknown) {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+const FINANCE_VIEW_VALUES: FinanceView[] = ['overview', 'cashflow', 'balance', 'tax', 'ledger'];
+
 export default function FinancePage() {
   const { currentUser } = useSession();
   const { toast } = useToast();
+  const navigate = useNavigate();
+  const { view: routeView } = useParams<{ view?: string }>();
   const [params, setParams] = useSearchParams();
   const transactions = useLiveQuery(() => db.financeTransactions.orderBy('occurredAt').reverse().toArray(), [], []) ?? [];
   const patients = useLiveQuery(() => db.patients.toArray(), [], []) ?? [];
   const [preset, setPreset] = useState<RangePreset>('month');
-  const [view, setView] = useState<FinanceView>(() => (
-    new URLSearchParams(window.location.search).get('view') === 'tax' ? 'tax' : 'overview'
-  ));
+  const view: FinanceView = !routeView ? 'overview' : FINANCE_VIEW_VALUES.includes(routeView as FinanceView) ? routeView as FinanceView : 'overview';
   const [customFrom, setCustomFrom] = useState(dayjs().startOf('month').format('YYYY-MM-DD'));
   const [customTo, setCustomTo] = useState(todayLocal());
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
@@ -185,12 +189,32 @@ export default function FinancePage() {
   const openEdit = (item: FinanceTransaction) => { setEditing(item); setCreatePreset(null); setFormType(item.type); setFormOpen(true); };
 
   React.useEffect(() => {
+    const legacyView = params.get('view');
+    const viewRouteMap: Record<string, FinanceView> = {
+      overview: 'overview', cashflow: 'cashflow', balance: 'balance', tax: 'tax',
+      transactions: 'ledger', ledger: 'ledger',
+    };
+    if (legacyView && viewRouteMap[legacyView]) {
+      const nextParams = new URLSearchParams(params);
+      nextParams.delete('view');
+      navigate(`/finance/${viewRouteMap[legacyView]}${nextParams.toString() ? `?${nextParams.toString()}` : ''}`, { replace: true });
+      return;
+    }
+    if (routeView && !FINANCE_VIEW_VALUES.includes(routeView as FinanceView)) {
+      navigate('/finance/overview', { replace: true });
+      return;
+    }
     const referenceNo = params.get('referenceNo') || undefined;
     const patientId = params.get('patientId') || undefined;
     const requestedFrom = params.get('from');
     const requestedTo = params.get('to');
-    if (params.get('view') === 'transactions' || params.get('view') === 'ledger' || requestedFrom || requestedTo) {
-      setView('ledger');
+    const needsLedger = Boolean(requestedFrom || requestedTo || referenceNo);
+    // /finance 旧地址及带筛选参数的链接先完整保留 query，再进入对应三级路由。
+    if (!routeView || (needsLedger && routeView !== 'ledger')) {
+      const target = needsLedger ? 'ledger' : 'overview';
+      const query = params.toString();
+      navigate(`/finance/${target}${query ? `?${query}` : ''}`, { replace: true });
+      return;
     }
     if (requestedFrom && validDateKey(requestedFrom) && requestedTo && validDateKey(requestedTo)) {
       setPreset('custom');
@@ -200,7 +224,6 @@ export default function FinancePage() {
     if (params.get('new') === '1') {
       openCreate('INCOME', { patientId, referenceNo });
     } else if (referenceNo) {
-      setView('ledger');
       setPreset('custom');
       setCustomFrom('2000-01-01');
       setCustomTo(todayLocal());
@@ -212,9 +235,9 @@ export default function FinancePage() {
     params.delete('patientId');
     params.delete('referenceNo');
     setParams(params, { replace: true });
-    // 仅处理从今日就诊流程带入的一次查询参数。
+    // 旧链接先重定向到三级路由，routeView 变化后再处理日期、单号和新建收款参数。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [routeView]);
 
   const resetFilters = () => {
     setTypeFilter('ALL'); setCategoryFilter('ALL'); setPaymentFilter('ALL'); setKeyword(''); setIncludeVoid(false);
@@ -280,20 +303,6 @@ export default function FinancePage() {
     </Card>
 
     {!rangeValid && <Notice tone="red">请选择有效的日期区间：开始日期不能晚于结束日期，结束日期不能晚于今天。</Notice>}
-
-    <Card className="finance-view-tabs-card">
-      <Tabs<FinanceView>
-        value={view}
-        onChange={setView}
-        items={[
-          { value: 'overview', label: '财务总览' },
-          { value: 'cashflow', label: '现金流量表' },
-          { value: 'balance', label: '资产负债分析' },
-          { value: 'tax', label: '财税分析' },
-          { value: 'ledger', label: '收支流水', count: filtered.length },
-        ]}
-      />
-    </Card>
 
     {view === 'tax' && <FinanceTaxPanel
       fromKey={fromKey}
@@ -410,6 +419,8 @@ export function FinanceFormModal({ open, order, initialType, initialPatientId, i
   const [patientId, setPatientId] = useState<string | undefined>();
   const [referenceNo, setReferenceNo] = useState('');
   const [note, setNote] = useState('');
+  const [pendingReceipts, setPendingReceipts] = useState<PendingExpenseReceipt[]>([]);
+  const [recognizingReceiptId, setRecognizingReceiptId] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -429,12 +440,31 @@ export function FinanceFormModal({ open, order, initialType, initialPatientId, i
     setPatientId(order?.patientId ?? initialPatientId);
     setReferenceNo(order?.referenceNo ?? initialReferenceNo ?? '');
     setNote(order?.note ?? '');
+    setPendingReceipts([]);
+    setRecognizingReceiptId('');
     setError('');
   }, [open, order, initialType, initialPatientId, initialReferenceNo, categoryItems]);
 
   const changeType = (next: FinanceTransactionType) => {
     setType(next);
     setCategory((categoryItems ?? FINANCE_CATEGORIES[next])[0].value);
+  };
+
+  const applyReceiptDraft = (draft: ExpenseReceiptDraft) => {
+    if (draft.amount) setAmount(draft.amount);
+    if (draft.occurredAt) setOccurredAt(draft.occurredAt);
+    if (draft.counterparty) setCounterparty(draft.counterparty);
+    if (draft.referenceNo) setReferenceNo(draft.referenceNo);
+    if (draft.summary) setSummary(draft.summary);
+    else if (!summary.trim()) {
+      const suggestedCategory = draft.category && (categoryItems ?? FINANCE_CATEGORIES.EXPENSE).some((item) => item.value === draft.category)
+        ? draft.category : category;
+      const label = categoryLabel(suggestedCategory);
+      setSummary(draft.counterparty ? `${label} · ${draft.counterparty}` : `${label}支出`);
+    }
+    if (draft.category && (categoryItems ?? FINANCE_CATEGORIES.EXPENSE).some((item) => item.value === draft.category)) setCategory(draft.category);
+    if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
+    setError('');
   };
 
   const parsedAmountFen = parseAmountToFen(amount);
@@ -445,14 +475,24 @@ export function FinanceFormModal({ open, order, initialType, initialPatientId, i
     if (!currentUser) return;
     const amountFen = parseAmountToFen(amount);
     if (amountFen === null) { setError('请输入大于 0、最多两位小数的金额。'); return; }
+    if (recognizingReceiptId) { setError('票据仍在识别中，请等待识别完成或移除该照片后再保存。'); return; }
     setSaving(true); setError('');
+    let storedReceipts: Awaited<ReturnType<typeof storeExpenseReceipts>> = [];
     try {
+      storedReceipts = lockType && type === 'EXPENSE'
+        ? await storeExpenseReceipts(pendingReceipts, currentUser.id)
+        : [];
       const saved = await saveFinanceTransaction({
         id: order?.id, type, category, amountFen, occurredAt, paymentMethod,
         summary, counterparty, patientId: hidePatient && !order ? undefined : patientId, referenceNo, note,
+        receipts: [...(order?.receipts ?? []), ...storedReceipts],
       }, currentUser.id);
       onSaved(saved);
     } catch (submitError) {
+      // 流水保存失败时，删除本次尚未关联到记录的新图片；已关联的旧附件不受影响。
+      if (storedReceipts.length) {
+        await db.fileBlobs.bulkDelete(storedReceipts.map((item) => item.blobId)).catch(() => undefined);
+      }
       setError(submitError instanceof Error ? submitError.message : '保存失败');
     } finally {
       setSaving(false);
@@ -503,6 +543,17 @@ export function FinanceFormModal({ open, order, initialType, initialPatientId, i
             <Field label="收款方 / 供应商"><input className="input" value={counterparty} onChange={(event) => setCounterparty(event.target.value)} placeholder="技工所、供应商、房东或员工" /></Field>
             <Field label="关联票据 / 业务号"><input className="input" value={referenceNo} onChange={(event) => setReferenceNo(event.target.value)} placeholder="发票、采购单或合同编号" /></Field>
             <Field label="备注" className="span-2"><textarea className="textarea expense-note-input" rows={2} value={note} onChange={(event) => setNote(event.target.value)} placeholder="补充付款说明（选填）" /></Field>
+            <div className="span-2 expense-receipt-field">
+              <Field label="票据照片识别与存档" hint="可拍照或选择发票、收据、付款截图；识别后点击“填入表单”，并对照原图核对。">
+                <ExpenseReceiptUploader
+                  existing={order?.receipts}
+                  pending={pendingReceipts}
+                  onChange={setPendingReceipts}
+                  onApply={applyReceiptDraft}
+                  onBusyChange={setRecognizingReceiptId}
+                />
+              </Field>
+            </div>
           </div>
         </section>
       </> : <>

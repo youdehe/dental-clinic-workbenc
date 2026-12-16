@@ -286,6 +286,10 @@ export async function createOrAppendReceivable(
     if (!Number.isFinite(line.unitPriceFen) || line.unitPriceFen < 0) {
       throw new BusinessError('INVALID_PRICE', `项目「${line.name}」的单价无效。`);
     }
+    // 在任何 JSON.stringify（幂等哈希）之前拦截异常原因，避免 BigInt/循环对象产生原生 TypeError。
+    if (line.manualPriceReason !== undefined && typeof line.manualPriceReason !== 'string') {
+      throw new BusinessError('MANUAL_PRICE_REASON_REQUIRED', `项目「${line.name}」的自主定价原因格式无效，请重新填写。`);
+    }
   }
   let membership = input.membershipLevel && input.membershipDiscountPercent !== undefined
     ? { level: input.membershipLevel, discountPercent: input.membershipDiscountPercent }
@@ -396,7 +400,7 @@ export async function createOrAppendReceivable(
       const rawReason: unknown = line.manualPriceReason;
       line.manualPriceReason = isConsumable && pricingMode === 'MANUAL'
         ? rawReason === undefined
-          ? catalogItem.manualPriceReason
+          ? typeof catalogItem.manualPriceReason === 'string' ? catalogItem.manualPriceReason : undefined
           : typeof rawReason === 'string' ? rawReason.trim() || undefined : undefined
         : undefined;
       line.allowItemDiscount = catalogItem.allowItemDiscount;

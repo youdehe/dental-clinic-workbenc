@@ -292,7 +292,7 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged, onGoT
   /** 会员中心等没有收费页签的场景，可由外层关闭弹窗并跳转患者收费。 */
   onGoToFinance?: () => void;
 }) {
-  const { currentUser } = useSession();
+  const { currentUser, can } = useSession();
   const { toast } = useToast();
   const navigate = useNavigate();
   const [memberships, setMemberships] = useState<Membership[]>([]);
@@ -343,7 +343,7 @@ export function MembershipPanel({ patient, onPatientChange, onDataChanged, onGoT
 
   const active = currentMembership(memberships);
   const upcoming = upcomingMembership(memberships);
-  const canManage = currentUser?.role === 'ADMIN';
+  const canManage = can('action.memberManage');
   const daysToExpiry = active ? Math.ceil((new Date(`${active.endDate}T12:00:00`).getTime() - new Date(`${todayLocal()}T12:00:00`).getTime()) / 86400000) : null;
   const outstandingBills = useMemo(() => receivables.map((bill) => ({
     bill: normalizeLegacyReceived(bill), outstandingFen: billOutstandingFen(bill),
@@ -600,11 +600,11 @@ function PatientCouponList({ coupons, templates, filter, onFilterChange, onCharg
 }
 
 export function MemberRulesButton({ onSaved }: { onSaved?: (settings: MemberSettings) => void }) {
-  const { currentUser } = useSession();
+  const { currentUser, can } = useSession();
   const [settings, setSettings] = useState<MemberSettings>();
   const [open, setOpen] = useState(false);
   useEffect(() => { if (open) void getMemberSettings().then(setSettings); }, [open]);
-  if (currentUser?.role !== 'ADMIN') return null;
+  if (!can('action.memberManage')) return null;
   return <>{settings && <MemberRulesDialog open={open} settings={settings} onClose={() => setOpen(false)} onSaved={(next) => { setSettings(next); onSaved?.(next); }} />}<Button icon={<Settings2 size={16} />} onClick={() => setOpen(true)}>权益与积分规则</Button></>;
 }
 

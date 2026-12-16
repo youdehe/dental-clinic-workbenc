@@ -2,7 +2,7 @@ import { db } from '@/data/db';
 import type { ChargeCategory, ChargeMethod, ChargePackage, ChargePackageLine } from '@/domain/types';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 
 function requiredName(value: string, label: string, max = 40): string {
   const name = value.trim();
@@ -12,8 +12,7 @@ function requiredName(value: string, label: string, max = 40): string {
 }
 
 async function assertAdmin(actorId: string) {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可维护收费目录。');
+  await requirePermission(actorId, 'action.chargeCatalogManage', '仅门诊管理员或被单独授权的员工可维护收费目录。');
 }
 
 /** 新增或重命名收费分类。 */

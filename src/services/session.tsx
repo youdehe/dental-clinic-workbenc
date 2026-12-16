@@ -2,11 +2,13 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, LOCAL_ACTOR_KEY } from '@/data/db';
 import type { User } from '@/domain/types';
+import { hasPermission, type PermissionKey } from '@/domain/permissions';
 
 interface SessionValue {
   currentUser: User | undefined;
   users: User[];
   setCurrentUserId: (id: string) => void;
+  can: (permission: PermissionKey) => boolean;
   canConfirmPerio: boolean;
   canSignReport: boolean;
   isAdmin: boolean;
@@ -33,8 +35,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem(LOCAL_ACTOR_KEY, id);
         setCurrentUserIdState(id);
       },
-      canConfirmPerio: ['DENTIST', 'ADMIN', 'QUALITY'].includes(currentUser?.role ?? ''),
-      canSignReport: ['DENTIST', 'ADMIN'].includes(currentUser?.role ?? ''),
+      can: (permission) => hasPermission(currentUser, permission),
+      canConfirmPerio: hasPermission(currentUser, 'action.perioConfirm'),
+      canSignReport: hasPermission(currentUser, 'action.reportSign'),
+      // 仅用于少数仍按“管理员”总称展示的兼容位置；具体业务按钮使用 can(权限键)。
       isAdmin: currentUser?.role === 'ADMIN',
     };
   }, [users, currentUserId]);

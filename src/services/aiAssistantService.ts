@@ -335,7 +335,11 @@ export async function getAiProviderForAssistant(): Promise<{ endpoint: string; m
   } catch { throw new Error('AI 模型配置无效，请联系管理员检查。'); }
 }
 
-export async function chatWithAiProvider(messages: AiProviderChatMessage[], maxTokens = 1800): Promise<string> {
+export async function chatWithAiProvider(
+  messages: AiProviderChatMessage[],
+  maxTokens = 1800,
+  options: { jsonMode?: boolean } = {},
+): Promise<string> {
   const provider = await getAiProviderForAssistant();
   const endpoint = provider.endpoint.trim().replace(/\/+$/, '');
   const url = endpoint.endsWith('/chat/completions') ? endpoint : `${endpoint}/chat/completions`;
@@ -343,12 +347,20 @@ export async function chatWithAiProvider(messages: AiProviderChatMessage[], maxT
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45_000);
   try {
-    const response = await fetch(url, {
+    const post = (jsonMode: boolean) => fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}) },
-      body: JSON.stringify({ model: provider.model, messages, temperature: 0.2, max_tokens: maxTokens, stream: false }),
+      body: JSON.stringify({
+        model: provider.model, messages, temperature: 0.2, max_tokens: maxTokens, stream: false,
+        // json_object 能显著降低模型只回文字、不带 action 的概率；部分兼容服务不支持该参数，失败时自动降级重试。
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }),
       signal: controller.signal,
     });
+    let response = await post(Boolean(options.jsonMode));
+    if (!response.ok && options.jsonMode && [400, 422].includes(response.status)) {
+      response = await post(false);
+    }
     if (!response.ok) {
       const reason = [401, 403].includes(response.status) ? '鉴权失败，请联系管理员检查 API Key' : response.status === 429 ? '请求受限或额度不足' : `AI 服务返回 HTTP ${response.status}`;
       throw new Error(`${reason}。`);

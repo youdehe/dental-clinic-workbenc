@@ -6,7 +6,7 @@ import type {
 } from '@/domain/types';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
-import { baseFields, BusinessError, queueUpsert, requireActor } from './repository';
+import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 
 export const RECORD_FIELD_KEYS: RecordTextField[] = [
   'chiefComplaint', 'presentIllness', 'pastHistory', 'allergies',
@@ -73,7 +73,10 @@ export type FieldRulesByVisitType = Record<VisitType, Record<RecordTextField, Re
 
 /** 旧版固定分类，仅作为模板类型表为空时的兜底选项。 */
 export const RECORD_TEMPLATE_CATEGORIES: RecordTemplateCategory[] = ['初诊', '复诊', '急诊', '牙周', '修复', '其他'];
-export const CONSENT_CATEGORIES: ConsentCategory[] = ['治疗通用', '拔牙', '根管', '种植', '正畸', '牙周', '修复', '其他'];
+export const CONSENT_CATEGORIES: ConsentCategory[] = [
+  '治疗通用', '拔牙', '根管', '种植', '正畸', '牙周', '修复',
+  '儿童治疗', '美白', '麻醉', '口腔手术', '其他',
+];
 
 function clean(value?: string) {
   return value?.trim() || undefined;
@@ -87,8 +90,7 @@ function required(value: string, label: string, max: number) {
 }
 
 async function assertAdmin(actorId: string) {
-  const actor = await requireActor(actorId);
-  if (actor.role !== 'ADMIN') throw new BusinessError('FORBIDDEN', '仅门诊管理员可修改病历设置。');
+  await requirePermission(actorId, 'action.recordSettingsManage', '仅门诊管理员或被单独授权的员工可修改病历、词条、字段与同意书设置。');
 }
 
 async function saveConfig<T extends { id: string; updatedAt: string; syncVersion: number }>(
@@ -405,6 +407,12 @@ export interface ConsentTemplateInput {
   version: string;
   content: string;
   active: boolean;
+  sourcePages?: number[];
+  sourceFileName?: string;
+  recognitionMethod?: ConsentTemplate['recognitionMethod'];
+  reviewStatus?: ConsentTemplate['reviewStatus'];
+  brandCleaned?: boolean;
+  categoryDefault?: boolean;
 }
 
 export async function saveConsentTemplate(input: ConsentTemplateInput, actorId: string) {
@@ -412,8 +420,19 @@ export async function saveConsentTemplate(input: ConsentTemplateInput, actorId: 
   const version = required(input.version, '版本号', 20);
   const content = required(input.content, '同意书正文', 30000);
   if (!CONSENT_CATEGORIES.includes(input.category)) throw new BusinessError('CONSENT_CATEGORY_INVALID', '请选择有效的同意书分类。');
+  const recognitionMethod = input.recognitionMethod ?? 'MANUAL';
+  const reviewStatus = input.reviewStatus ?? (recognitionMethod === 'OCR' ? 'DRAFT' : 'REVIEWED');
+  if (input.active && reviewStatus !== 'REVIEWED') {
+    throw new BusinessError('CONSENT_REVIEW_REQUIRED', '请先对照原件完成复核，再启用该同意书草稿。');
+  }
   return saveConfig<ConsentTemplate>('consentTemplates', input, actorId, 'ConsentTemplate', `知情同意书「${name}」`, {
     name, category: input.category, version, content, active: input.active,
+    sourcePages: input.sourcePages,
+    sourceFileName: input.sourceFileName,
+    recognitionMethod,
+    reviewStatus,
+    brandCleaned: input.brandCleaned ?? false,
+    categoryDefault: input.categoryDefault ?? false,
   });
 }
 
