@@ -127,17 +127,16 @@ export function FollowUpPlanModal({
       toast(`回访内容不能超过 ${FOLLOW_UP_NOTE_MAX_LENGTH} 字。`, 'error');
       return;
     }
-    const typeExists = !!selectedType;
-    const projectExists = !projectId || !!selectedProject;
     const payload = {
       id: target?.id,
       patientId,
       encounterId: encounterId || undefined,
       examId: target?.examId,
       type: selectedType?.legacyCode ?? selectedType?.id ?? target?.type ?? '',
-      ...(typeExists ? { typeId: selectedType!.id } : {}),
-      ...(projectExists ? { projectId: projectId || '' } : {}),
-      ...(projectExists && contents.some((item) => item.id === contentId) ? { contentId } : {}),
+      // 即使原配置已删除也传原 ID，由服务层保留旧名称快照。
+      typeId: activeTypeId || undefined,
+      projectId: projectId || undefined,
+      contentId: contentId || undefined,
       dueDate: dueAt,
       assigneeId: assigneeId || undefined,
       note: note.trim(),

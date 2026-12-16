@@ -10,6 +10,7 @@ import {
   findPatientDuplicates, savePatient, type PatientInput,
 } from '@/services/patientService';
 import { ageFromBirthDate, formatDate, nowIso, todayLocal } from '@/services/id';
+import { MEMBERSHIP_TAG_NAME } from '@/services/membershipTagService';
 import { suggestChartNo } from '@/services/patientChartNoService';
 import { useToast, Button, Modal, Notice } from './ui';
 import { DateTimePicker } from './DateTimePicker';
@@ -66,7 +67,8 @@ export function PatientFormModal({
   const occupationOptions = useLiveQuery(() => db.meta.get('patientOccupationOptions'), [], undefined);
   const savedOccupations = readStringList(occupationOptions?.value);
   const occupationChoices = [...new Set([...OCCUPATION_OPTIONS, ...savedOccupations, ...(form.occupation ? [form.occupation] : [])])];
-  const groupOptions = [...new Set([...DEFAULT_GROUPS, ...customGroups, ...savedTags, ...(patient?.tags ?? []), ...(form.groupName ? [form.groupName] : [])])];
+  const groupOptions = [...new Set([...DEFAULT_GROUPS, ...customGroups, ...savedTags, ...(patient?.tags ?? []), ...(form.groupName ? [form.groupName] : [])])]
+    .filter((group) => group !== MEMBERSHIP_TAG_NAME);
   const sourceChoices = [...new Set([...SOURCE_OPTIONS, ...savedSources, ...(form.sourceChannel ? [form.sourceChannel] : [])])];
 
   useEffect(() => {
@@ -92,7 +94,10 @@ export function PatientFormModal({
         secondaryPhone: patient.secondaryPhone, secondaryPhoneRelation: patient.secondaryPhoneRelation ?? '本人',
         avatar: patient.avatar, sourceChannel: patient.sourceChannel ?? patient.source, source: patient.source,
         sourcePatientId: patient.sourcePatientId, primaryDentistId: patient.primaryDentistId,
-        occupation: patient.occupation, groupName: patient.groupName ?? patient.tags.find((tag) => DEFAULT_GROUPS.includes(tag)),
+        occupation: patient.occupation,
+        groupName: patient.groupName && patient.groupName !== MEMBERSHIP_TAG_NAME
+          ? patient.groupName
+          : patient.tags.find((tag) => tag !== MEMBERSHIP_TAG_NAME && DEFAULT_GROUPS.includes(tag)),
         address: patient.address, allergies: patient.allergies, medicalHistory: patient.medicalHistory,
         notes: patient.notes, tags: patient.tags, expectedUpdatedAt: patient.updatedAt,
       });
@@ -392,14 +397,14 @@ export function PatientFormModal({
             <span className="patient-form-label">患者标签</span>
             <select
               className="select"
-              value={(form.tags ?? []).find((tag) => tag !== '演示数据') ?? ''}
+              value={(form.tags ?? []).find((tag) => tag !== '演示数据' && tag !== MEMBERSHIP_TAG_NAME) ?? ''}
               onChange={(event) => { if (event.target.value) update('tags', [...new Set([...(form.tags ?? []), event.target.value])]); }}
             >
               <option value="">请选择</option>
-              {(form.tags ?? []).filter((tag) => tag !== '演示数据').map((tag) => <option key={tag} value={tag}>{tag}</option>)}
-              {savedTags.filter((tag) => !(form.tags ?? []).includes(tag)).map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+              {(form.tags ?? []).filter((tag) => tag !== '演示数据' && tag !== MEMBERSHIP_TAG_NAME).map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+              {savedTags.filter((tag) => tag !== MEMBERSHIP_TAG_NAME && !(form.tags ?? []).includes(tag)).map((tag) => <option key={tag} value={tag}>{tag}</option>)}
             </select>
-            {(form.tags ?? []).filter((tag) => tag !== '演示数据').length > 0 && <span className="patient-selected-tags">{(form.tags ?? []).filter((tag) => tag !== '演示数据').map((tag) => <i key={tag}>{tag}<button type="button" aria-label={`移除标签 ${tag}`} onClick={() => update('tags', (form.tags ?? []).filter((item) => item !== tag))}><X size={10} /></button></i>)}</span>}
+            {(form.tags ?? []).filter((tag) => tag !== '演示数据' && tag !== MEMBERSHIP_TAG_NAME).length > 0 && <span className="patient-selected-tags">{(form.tags ?? []).filter((tag) => tag !== '演示数据' && tag !== MEMBERSHIP_TAG_NAME).map((tag) => <i key={tag}>{tag}<button type="button" aria-label={`移除标签 ${tag}`} onClick={() => update('tags', (form.tags ?? []).filter((item) => item !== tag))}><X size={10} /></button></i>)}</span>}
           </div>
 
           <div className="patient-form-field">

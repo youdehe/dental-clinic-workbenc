@@ -16,7 +16,7 @@ import {
   RECORD_FIELD_KEYS, RECORD_FIELD_LABELS,
   RECORD_TEMPLATE_CATEGORIES, applyTemplateText, getRecordFieldSettings, saveRecordTemplate,
 } from '@/services/recordSettingsService';
-import { buildSuggestionIndex, detectSpecialties } from '@/services/clinicalSuggestionService';
+import { buildSuggestionIndex, detectSpecialties, getNextFieldPrefill } from '@/services/clinicalSuggestionService';
 import { appendRecordSuggestion, recordContentSignature } from '@/services/recordQualityService';
 import { SuggestingTextarea } from './SuggestingTextarea';
 import { RecordQualityModal } from './RecordQualityModal';
@@ -263,6 +263,39 @@ export function RecordDrawer({
   const allRecordText = RECORD_FIELD_KEYS.map((key) => values[key]).join('\n');
   const detectedSpecialties = useMemo(() => detectSpecialties(allRecordText), [allRecordText]);
   const specialtyKeys = useMemo(() => detectedSpecialties.map((item) => item.key), [detectedSpecialties]);
+
+  /**
+   * 顺序预填：对每个空字段，用它之前已填写的病历内容生成一段建议。
+   * 以当前聚焦字段为准，即使后面的字段已有旧内容，也不会跳过医生正在补写的现病史/既往史。
+   */
+  const prefillByField = useMemo(() => {
+    const result: Partial<Record<RecordTextField, string>> = {};
+    visibleFieldKeys.forEach((field, index) => {
+      if (values[field].trim() || index === 0) return;
+      const previousText = visibleFieldKeys.slice(0, index).map((key) => values[key]).filter(Boolean).join('\n');
+      if (!previousText.trim()) return;
+      const candidate = getNextFieldPrefill(suggestionIndex, { field, previousText, specialties: specialtyKeys });
+      if (candidate) result[field] = candidate.content;
+    });
+    return result;
+  }, [visibleFieldKeys, values, suggestionIndex, specialtyKeys]);
+
+  const focusField = (field: RecordTextField) => {
+    window.setTimeout(() => {
+      const node = document.querySelector<HTMLTextAreaElement>(`[data-record-field="${field}"]`);
+      if (!node) return;
+      node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      node.focus();
+      const end = node.value.length;
+      node.setSelectionRange(end, end);
+    }, 60);
+  };
+
+  const acceptPrefillAndAdvance = (field: RecordTextField) => {
+    const index = visibleFieldKeys.indexOf(field);
+    const nextEmpty = visibleFieldKeys.slice(index + 1).find((key) => !values[key].trim());
+    if (nextEmpty) focusField(nextEmpty);
+  };
 
   const historyRecords = useMemo(() => history
     .filter((item) => item.id !== encounter?.id && rowHasContent(item as unknown as Record<string, string | undefined>))
@@ -636,6 +669,8 @@ export function RecordDrawer({
                             maxLength={Math.max(20, FIELD_LIMIT - otherLength)}
                             ariaLabel={index === 0 ? RECORD_FIELD_LABELS[key] : `${RECORD_FIELD_LABELS[key]}第${index + 1}行`}
                             placeholder="请输入，输入关键词可联想常用短语"
+                            nextFieldPrefill={index === 0 ? prefillByField[key] : undefined}
+                            onPrefillAccepted={() => acceptPrefillAndAdvance(key)}
                           />
                         </div>
                         {index === 0

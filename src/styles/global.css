@@ -752,7 +752,12 @@ button:not(:disabled) { cursor: pointer; }
 .dt-time-select select:focus { border-color: #14b3a8; }
 .dt-time-select svg { position: absolute; right: 8px; color: #a3adb3; pointer-events: none; }
 .dt-time-colon { color: #98a3a9; font-size: 13px; }
-.dt-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+.dt-quick-row { display: flex; align-items: center; gap: 7px; margin-top: 11px; padding-top: 10px; border-top: 1px solid #eef2f4; }
+.dt-quick-row button { height: 27px; min-width: 48px; padding: 0 11px; border: 1px solid #e1eae6; border-radius: 6px; background: #f8fbfa; color: #5e746b; font-size: 12px; cursor: pointer; }
+.dt-quick-row button:hover:not(:disabled) { border-color: #8ed8d1; background: #eef8f6; color: #0a9e94; }
+.dt-quick-row button.is-active { border-color: #13b6aa; background: #eaf8f6; color: #0a9e94; font-weight: 600; }
+.dt-quick-row button:disabled { color: #c9d1cd; background: #f7f8f8; border-color: #edf0ee; cursor: not-allowed; }
+.dt-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; }
 .dt-now-btn { height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: #0aa89d; font-size: 13px; cursor: pointer; }
 .dt-now-btn:hover { background: #eef8f6; }
 .dt-confirm-btn { height: 32px; padding: 0 22px; border: 0; border-radius: 6px; background: #13b6aa; color: #fff; font-size: 13px; cursor: pointer; }

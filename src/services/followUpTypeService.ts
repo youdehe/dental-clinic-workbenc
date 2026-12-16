@@ -77,14 +77,17 @@ function normalizeSettings(raw: unknown): FollowUpTypeSettings | null {
 
 export async function getFollowUpTypeSettings(): Promise<FollowUpTypeSettings> {
   const row = await db.meta.get(SETTINGS_KEY);
-  const normalized = normalizeSettings(row?.value);
+  let raw: unknown = row?.value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { raw = null; }
+  }
+  const normalized = normalizeSettings(raw);
   // 实时查询可能调用本函数：读取路径不得开启读写事务。默认配置在首次保存计划或修改字典时持久化。
   return normalized ?? createDefaultFollowUpTypeSettings();
 }
 
 async function saveSettings(settings: FollowUpTypeSettings): Promise<void> {
-  // AppMeta.value 的历史类型声明为字符串；这里仅扩展为可序列化配置，备份仍按 meta 行处理。
-  await db.meta.put({ key: SETTINGS_KEY, value: settings as unknown as string });
+  await db.meta.put({ key: SETTINGS_KEY, value: JSON.stringify(settings) });
 }
 
 export type FollowUpConfigLevel = 'types' | 'projects' | 'contents';
@@ -209,7 +212,7 @@ export function resolveFollowUpTemplate(
     typeNode = settings.types.find((item) => item.id === input.type || item.legacyCode === input.type);
   }
   const preserveType = !!existing && (
-    (!!input.typeId && existing.typeId === input.typeId)
+    (!!input.typeId && (existing.typeId === input.typeId || existing.type === input.typeId))
     || (!input.typeId && existing.type === input.type)
   );
   if (input.typeId && !typeNode && !preserveType) throw new BusinessError('FOLLOW_UP_TYPE_NOT_FOUND', '所选回访类型已删除，请重新选择。');
@@ -233,7 +236,7 @@ export function resolveFollowUpTemplate(
     ?? LEGACY_FOLLOW_UP_TYPES.find((item) => item.code === input.type)?.code;
   return {
     type: legacyCode ?? typeNode?.id ?? input.type ?? existing?.type ?? '',
-    typeId: typeNode?.id ?? (preserveType ? existing?.typeId ?? input.typeId : undefined),
+    typeId: typeNode?.id ?? (preserveType ? existing?.typeId ?? existing?.type ?? input.typeId : undefined),
     typeName: typeNode?.name ?? (preserveType ? existing?.typeName : undefined),
     projectId: project?.id ?? (preserveProject ? existing?.projectId : undefined),
     projectName: project?.name ?? (preserveProject ? existing?.projectName : undefined),

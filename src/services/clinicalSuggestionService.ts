@@ -267,6 +267,60 @@ export function nextCompletionChunk(text: string, maxLength = 96): string {
   return lastBreak >= 12 ? slice.slice(0, lastBreak + 1) : slice;
 }
 
+export interface NextFieldPrefill extends SuggestionCandidate {}
+
+/**
+ * 顺序书写时的下一段预填：根据此前已写病历中的症状/治疗关键词，
+ * 从当前字段的规范词库、词条和模板中挑选最相关的一条。
+ * 仅作为虚影建议返回，是否写入完全由医生按 Tab/Enter 决定。
+ */
+export function getNextFieldPrefill(
+  index: SuggestionCandidate[],
+  options: {
+    field: RecordTextField;
+    previousText: string;
+    specialties?: ClinicalSpecialtyKey[];
+  },
+): NextFieldPrefill | null {
+  const previous = options.previousText.trim();
+  if (!previous) return null;
+  const candidates = getSuggestions(index, {
+    field: options.field,
+    query: '',
+    specialties: options.specialties,
+    limit: 40,
+  });
+  if (!candidates.length) return null;
+
+  // 用专科词表提取前文关键表现，命中越多的候选越优先，例如主诉“冷热刺激痛”
+  // 会优先选择包含同一表现的现病史片段，而不是无关的通用模板。
+  const contextTerms = new Set(
+    CLINICAL_SPECIALTIES.flatMap((item) => [...item.strong, ...item.weak])
+      .filter((term) => term.length >= 2 && previous.includes(term)),
+  );
+  const teeth = [...new Set(previous.match(/(?<![0-9])[1-4][1-8](?![0-9])/g) ?? [])];
+
+  let best: RankedSuggestion | null = null;
+  let bestScore = -Infinity;
+  for (const candidate of candidates) {
+    const overlap = [...contextTerms].filter((term) => candidate.content.includes(term)).length;
+    // 关键词重合是主排序；原有专科、来源和词条得分作为次要加权。
+    const score = overlap * 24 + candidate.score;
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+  if (!best) return null;
+
+  let content = best.content;
+  // 仅在“__ 牙”这种牙位占位处带入前文已出现的牙位，其他数值占位（如 __ mm）保持医生填写。
+  if (teeth.length && /__\s*牙/.test(content)) {
+    content = content.replace(/__\s*牙/, `${teeth.join('、')}牙`);
+  }
+  return { ...best, content };
+}
+
 /** 按当前字段、已识别专科、输入关键词和来源优先级排序。 */
 export function getSuggestions(
   index: SuggestionCandidate[],

@@ -1,10 +1,11 @@
 import { db } from '@/data/db';
-import type { Encounter, ID, Patient } from '@/domain/types';
+import type { Encounter, ID, Patient, TreatmentDraft } from '@/domain/types';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
 import { baseFields, BusinessError, ConcurrencyError, queueUpsert, requireActor, requirePermission } from './repository';
 import { CLINIC_ID } from '@/data/db';
 import { getRecordFieldSettings, RECORD_FIELD_KEYS, RECORD_FIELD_LABELS } from './recordSettingsService';
+import { MEMBERSHIP_TAG_NAME, hasActiveMembershipCard } from './membershipTagService';
 
 const RECENT_PATIENTS_KEY = 'clinic.recentPatientIds';
 const RECENT_PATIENTS_LIMIT = 12;
@@ -111,21 +112,24 @@ export async function savePatient(input: PatientInput, actorId: string): Promise
   const timestamp = nowIso();
   let saved: Patient;
   let before: Patient | undefined;
-  await db.transaction('rw', db.patients, db.outbox, db.auditEvents, async () => {
+  await db.transaction('rw', [db.patients, db.memberships, db.outbox, db.auditEvents], async () => {
     if (input.id) {
       before = await db.patients.get(input.id);
       if (!before || before.deletedAt) throw new BusinessError('PATIENT_NOT_FOUND', '患者档案不存在或已删除。');
       if (input.expectedUpdatedAt && before.updatedAt !== input.expectedUpdatedAt) {
         throw new ConcurrencyError(before);
       }
-      const groupName = input.groupName?.trim();
-      const previousGroup = before.groupName;
+      const requestedGroup = input.groupName?.trim();
+      // “会员”是会员卡的动态状态，不能通过患者分组手工指定或写回。
+      const groupName = requestedGroup === MEMBERSHIP_TAG_NAME ? undefined : requestedGroup;
+      const previousGroup = before.groupName === MEMBERSHIP_TAG_NAME ? undefined : before.groupName;
       const tags = input.groupName !== undefined
         ? [...new Set([
-          ...before.tags.filter((tag) => tag !== previousGroup),
+          ...before.tags.filter((tag) => tag !== previousGroup && tag !== MEMBERSHIP_TAG_NAME),
           ...(groupName ? [groupName] : []),
         ])]
-        : input.tags ?? before.tags;
+        : (input.tags ?? before.tags).filter((tag) => tag !== MEMBERSHIP_TAG_NAME);
+      const memberCards = await db.memberships.where('patientId').equals(before.id).toArray();
       saved = {
         ...before,
         name,
@@ -143,17 +147,19 @@ export async function savePatient(input: PatientInput, actorId: string): Promise
         source: input.source?.trim() || undefined,
         sourcePatientId: input.sourcePatientId?.trim() || undefined,
         occupation: input.occupation?.trim() || undefined,
-        groupName: input.groupName?.trim() || undefined,
+        groupName,
         address: input.address?.trim() || undefined,
         primaryDentistId: input.primaryDentistId || undefined,
         allergies: input.allergies?.trim() || undefined,
         medicalHistory: input.medicalHistory?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
-        tags,
+        // 会员标记以当前有效卡复核；普通编辑不能手工添加或移除。
+        tags: [...new Set([...tags, ...(hasActiveMembershipCard(memberCards) ? [MEMBERSHIP_TAG_NAME] : [])])],
         updatedAt: timestamp,
         syncVersion: before.syncVersion + 1,
       };
     } else {
+      const newGroupName = input.groupName?.trim();
       saved = {
         ...baseFields(),
         name,
@@ -171,13 +177,16 @@ export async function savePatient(input: PatientInput, actorId: string): Promise
         source: input.source?.trim() || '本机录入',
         sourcePatientId: input.sourcePatientId?.trim() || undefined,
         occupation: input.occupation?.trim() || undefined,
-        groupName: input.groupName?.trim() || undefined,
+        groupName: newGroupName === MEMBERSHIP_TAG_NAME ? undefined : newGroupName || undefined,
         address: input.address?.trim() || undefined,
         primaryDentistId: input.primaryDentistId || actorId,
         allergies: input.allergies?.trim() || undefined,
         medicalHistory: input.medicalHistory?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
-        tags: [...new Set([...(input.tags ?? []), ...(input.groupName?.trim() ? [input.groupName.trim()] : [])])],
+        tags: [...new Set([
+          ...(input.tags ?? []).filter((tag) => tag !== MEMBERSHIP_TAG_NAME),
+          ...(newGroupName && newGroupName !== MEMBERSHIP_TAG_NAME ? [newGroupName] : []),
+        ])],
         status: 'ACTIVE',
         createdBy: actorId,
       };
@@ -196,17 +205,19 @@ export async function savePatient(input: PatientInput, actorId: string): Promise
 /** 维护患者标签（如「老年人」「VIP」）；「演示数据」标记和分组名不会被移除。 */
 export async function updatePatientTags(patientId: string, tags: string[], actorId: string): Promise<Patient> {
   await requireActor(actorId);
-  const cleaned = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))];
+  const cleaned = [...new Set(tags.map((tag) => tag.trim()).filter((tag) => tag && tag !== MEMBERSHIP_TAG_NAME))];
   if (cleaned.some((tag) => tag.length > 20)) throw new BusinessError('TAG_TOO_LONG', '单个标签不能超过 20 个字符。');
   if (cleaned.length > 20) throw new BusinessError('TAG_TOO_MANY', '单个患者最多维护 20 个标签。');
   const timestamp = nowIso();
-  return db.transaction('rw', db.patients, db.outbox, db.auditEvents, async () => {
+  return db.transaction('rw', [db.patients, db.memberships, db.outbox, db.auditEvents], async () => {
     const before = await db.patients.get(patientId);
     if (!before || before.deletedAt) throw new BusinessError('PATIENT_NOT_FOUND', '患者档案不存在或已删除。');
+    const memberCards = await db.memberships.where('patientId').equals(patientId).toArray();
     const nextTags = [...new Set([
       ...cleaned,
+      ...(hasActiveMembershipCard(memberCards) ? [MEMBERSHIP_TAG_NAME] : []),
       ...(before.tags.includes('演示数据') ? ['演示数据'] : []),
-      ...(before.groupName ? [before.groupName] : []),
+      ...(before.groupName && before.groupName !== MEMBERSHIP_TAG_NAME ? [before.groupName] : []),
     ])];
     const saved: Patient = { ...before, tags: nextTags, updatedAt: timestamp, syncVersion: before.syncVersion + 1 };
     await db.patients.put(saved);
@@ -225,6 +236,7 @@ export async function updatePatientTags(patientId: string, tags: string[], actor
 export async function addPatientsToTagGroup(patientIds: string[], rawTag: string, actorId: string): Promise<number> {
   await requireActor(actorId);
   const tag = rawTag.trim();
+  if (tag === MEMBERSHIP_TAG_NAME) throw new BusinessError('MEMBERSHIP_TAG_RESERVED', '“会员”由有效会员卡自动维护，不能手工批量添加。');
   if (!tag) throw new BusinessError('TAG_REQUIRED', '请填写分组名称。');
   if (tag.length > 30) throw new BusinessError('TAG_TOO_LONG', '分组名称不能超过 30 个字符。');
   const ids = [...new Set(patientIds)];
@@ -325,6 +337,8 @@ export interface EncounterInput {
   diagnosis?: string;
   treatmentPlan?: string;
   treatment?: string;
+  /** 传入草稿表示保存处置；传 null 表示收费完成后清理草稿；不传则保留原值。 */
+  treatmentDraft?: TreatmentDraft | null;
   orders?: string;
   notes?: string;
   chair?: string;
@@ -439,6 +453,7 @@ export async function saveEncounter(
         diagnosis: mergeOptionalText(input.diagnosis, before.diagnosis),
         treatmentPlan: mergeOptionalText(input.treatmentPlan, before.treatmentPlan),
         treatment: mergeOptionalText(input.treatment, before.treatment),
+        treatmentDraft: input.treatmentDraft === undefined ? before.treatmentDraft : input.treatmentDraft ?? undefined,
         orders: mergeOptionalText(input.orders, before.orders),
         notes: mergeOptionalText(input.notes, before.notes),
         nurseId: input.nurseId || before.nurseId,
@@ -473,6 +488,7 @@ export async function saveEncounter(
         diagnosis: input.diagnosis?.trim() || undefined,
         treatmentPlan: input.treatmentPlan?.trim() || undefined,
         treatment: input.treatment?.trim() || undefined,
+        treatmentDraft: input.treatmentDraft ?? undefined,
         orders: input.orders?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
         chair: input.chair?.trim() || undefined,

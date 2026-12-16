@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 import { db } from '@/data/db';
 import type { PatientTag } from '@/domain/types';
 import { PATIENT_TAG_COLORS, deletePatientTag, savePatientTag } from '@/services/patientTagService';
+import { MEMBERSHIP_TAG_NAME, patientEffectiveTags } from '@/services/membershipTagService';
 import { useSession } from '@/services/session';
 import {
   Badge, Button, Card, ConfirmDialog, EmptyState, Field, Modal, Notice, PageHeader, useToast,
@@ -15,15 +16,17 @@ export function PatientTagsPage() {
   const { toast } = useToast();
   const tags = useLiveQuery(() => db.patientTags.orderBy('sortOrder').toArray(), [], []) ?? [];
   const patients = useLiveQuery(() => db.patients.filter((patient) => !patient.deletedAt).toArray(), [], []) ?? [];
+  const memberships = useLiveQuery(() => db.memberships.toArray(), [], []) ?? [];
 
   // 标签是患者档案上的名称数组，这里统计每个标签当前被多少位患者使用。
   const usage = useMemo(() => {
     const map = new Map<string, number>();
     for (const patient of patients) {
-      for (const tag of patient.tags ?? []) map.set(tag, (map.get(tag) ?? 0) + 1);
+      const cards = memberships.filter((card) => card.patientId === patient.id);
+      for (const tag of patientEffectiveTags(patient, cards)) map.set(tag, (map.get(tag) ?? 0) + 1);
     }
     return map;
-  }, [patients]);
+  }, [patients, memberships]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PatientTag | null>(null);
@@ -88,14 +91,14 @@ export function PatientTagsPage() {
       <div className="table-wrap"><table className="data-table management-staff-table">
         <thead><tr><th>标签</th><th>说明</th><th>使用患者</th><th>状态</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
         <tbody>{tags.map((tag) => <tr key={tag.id} className={tag.active ? '' : 'row-inactive'}>
-          <td><span className="patient-tag-cell"><i className="patient-tag-dot" style={{ background: tag.color }} />{tag.name}</span></td>
-          <td className="cell-secondary">{tag.note || '—'}</td>
+          <td><span className="patient-tag-cell"><i className="patient-tag-dot" style={{ background: tag.color }} />{tag.name}</span>{tag.name === MEMBERSHIP_TAG_NAME && <Badge tone="blue">系统自动</Badge>}</td>
+          <td className="cell-secondary">{tag.name === MEMBERSHIP_TAG_NAME ? '当前有效会员卡自动添加；到期、待生效或取消后自动移除，不可改名或删除' : tag.note || '—'}</td>
           <td>{usage.get(tag.name) ?? 0} 位</td>
-          <td>{tag.active ? <Badge tone="green">启用</Badge> : <Badge tone="gray">停用</Badge>}</td>
+          <td>{tag.name === MEMBERSHIP_TAG_NAME ? <Badge tone="blue">按会员卡自动生效</Badge> : tag.active ? <Badge tone="green">启用</Badge> : <Badge tone="gray">停用</Badge>}</td>
           <td><div className="table-actions">
-            <Button size="sm" disabled={!isAdmin} onClick={() => openEdit(tag)}>编辑</Button>
-            <Button size="sm" variant="ghost" disabled={!isAdmin} onClick={() => void toggle(tag)}>{tag.active ? '停用' : '启用'}</Button>
-            <Button size="sm" variant="link" disabled={!isAdmin} onClick={() => setDeleteTarget(tag)}>删除</Button>
+            <Button size="sm" disabled={!isAdmin} onClick={() => openEdit(tag)}>{tag.name === MEMBERSHIP_TAG_NAME ? '颜色 / 说明' : '编辑'}</Button>
+            <Button size="sm" variant="ghost" disabled={!isAdmin || tag.name === MEMBERSHIP_TAG_NAME} title={tag.name === MEMBERSHIP_TAG_NAME ? '系统会员标记始终按有效卡显示，不能停用' : undefined} onClick={() => void toggle(tag)}>{tag.active ? '停用' : '启用'}</Button>
+            <Button size="sm" variant="link" disabled={!isAdmin || tag.name === MEMBERSHIP_TAG_NAME} title={tag.name === MEMBERSHIP_TAG_NAME ? '系统标签不能删除' : undefined} onClick={() => setDeleteTarget(tag)}>删除</Button>
           </div></td>
         </tr>)}</tbody>
       </table></div>
@@ -106,8 +109,8 @@ export function PatientTagsPage() {
     <Modal open={modalOpen} onClose={() => !saving && setModalOpen(false)} title={editing ? '编辑患者标签' : '新增患者标签'} width={480}
       footer={<><Button onClick={() => setModalOpen(false)} disabled={saving}>取消</Button><Button variant="primary" loading={saving} onClick={() => void submit()}>保存标签</Button></>}>
       <div className="form-grid">
-        <Field label="标签名称" required hint="最多 20 个字符，如：牙周维护、会员、种植">
-          <input className="input" value={name} onChange={(event) => setName(event.target.value)} placeholder="如：牙周维护" />
+        <Field label="标签名称" required hint={editing?.name === MEMBERSHIP_TAG_NAME ? '“会员”为系统保留名称，不可修改' : '最多 20 个字符，如：牙周维护、种植'}>
+          <input className="input" value={name} disabled={editing?.name === MEMBERSHIP_TAG_NAME} onChange={(event) => setName(event.target.value)} placeholder="如：牙周维护" />
         </Field>
         <Field label="标签颜色" hint="用于患者列表中的标签标识">
           <div className="patient-tag-swatches">

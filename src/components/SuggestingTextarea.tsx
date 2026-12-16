@@ -26,6 +26,10 @@ interface SuggestingTextareaProps {
   id?: string;
   /** 关闭后保留普通文本框行为，不弹出联想。 */
   enabled?: boolean;
+  /** 顺序书写时，由前一字段生成的整段预填建议；仅空字段显示虚影，Tab/Enter 接受。 */
+  nextFieldPrefill?: string;
+  /** 接受预填后回调，供病历抽屉聚焦下一个未填字段。 */
+  onPrefillAccepted?: () => void;
 }
 
 const MIRROR_STYLE_KEYS = [
@@ -43,6 +47,7 @@ const MIRROR_STYLE_KEYS = [
 export function SuggestingTextarea({
   field, value, onChange, index, specialties, className, placeholder,
   maxLength = 500, rows = 1, disabled, ariaLabel, id, enabled = true,
+  nextFieldPrefill, onPrefillAccepted,
 }: SuggestingTextareaProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
@@ -55,6 +60,8 @@ export function SuggestingTextarea({
   const [queryState, setQueryState] = useState<SuggestionQuery>({ query: '', replaceLength: 0, start: 0, end: 0 });
   const [dropUp, setDropUp] = useState(false);
   const [ghostPos, setGhostPos] = useState<{ top: number; left: number; height: number } | null>(null);
+  /** 用户在当前空字段主动关闭预填后，本次聚焦不再反复弹出。 */
+  const [prefillDismissed, setPrefillDismissed] = useState(false);
   /** 接受一个小段后保留原候选剩余文本，实现连续 Enter 逐段补全。 */
   const continuationRef = useRef<{ content: string; remaining: string; source: SuggestionCandidate['source'] } | null>(null);
 
@@ -69,7 +76,18 @@ export function SuggestingTextarea({
     field, query: queryState.query, specialties, limit: 8, learning, learningKey,
   }), [index, field, queryState.query, specialties, learning]);
 
+  const prefillText = useMemo(() => {
+    if (!focused || prefillDismissed || value.trim() || !nextFieldPrefill?.trim()) return '';
+    return nextFieldPrefill.trim().slice(0, maxLength);
+  }, [focused, prefillDismissed, value, nextFieldPrefill, maxLength]);
+
   const ghost = useMemo(() => {
+    if (prefillText) {
+      return {
+        candidate: { id: 'next-field-prefill', content: prefillText, source: '规范词库' as const, field, specialties: [] },
+        suffix: prefillText, remaining: prefillText, matchedLength: 0, word: '',
+      };
+    }
     if (!focused || !open) return null;
     const continuation = continuationRef.current;
     if (continuation?.remaining.trim()) {
@@ -82,7 +100,7 @@ export function SuggestingTextarea({
     // 光标不在末尾时不显示行内虚影，避免把后文错位。
     if (queryState.end !== value.length) return null;
     return getInlineGhost(suggestions, queryState.query, activeIndex);
-  }, [focused, open, queryState.end, queryState.query, suggestions, activeIndex, value.length]);
+  }, [prefillText, focused, open, queryState.end, queryState.query, suggestions, activeIndex, value.length]);
 
   const close = () => setOpen(false);
 
@@ -188,6 +206,12 @@ export function SuggestingTextarea({
       : null;
     onChange(nextValue);
     rememberSuggestionAccepted({ actorId, field, content: preview.candidate.content, source: preview.candidate.source });
+    const acceptedPrefill = Boolean(prefillText);
+    if (acceptedPrefill) {
+      continuationRef.current = null;
+      setPrefillDismissed(true);
+      onPrefillAccepted?.();
+    }
     setFocused(true);
     requestAnimationFrame(() => {
       const node = textareaRef.current;
@@ -262,9 +286,9 @@ export function SuggestingTextarea({
       aria-label={ariaLabel}
       aria-autocomplete="list"
       aria-expanded={open && suggestions.length > 0}
-      placeholder={placeholder}
-      onFocus={(event) => { setFocused(true); openPanel(); }}
-      onBlur={() => { setFocused(false); window.setTimeout(close, 120); }}
+      placeholder={focused ? '' : placeholder}
+      onFocus={(event) => { setPrefillDismissed(false); setFocused(true); openPanel(); }}
+      onBlur={() => { setFocused(false); setPrefillDismissed(false); window.setTimeout(close, 120); }}
       onClick={(event) => refresh(event.currentTarget.value, event.currentTarget.selectionStart)}
       onKeyUp={(event) => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
@@ -285,9 +309,9 @@ export function SuggestingTextarea({
       {ghost && <span data-ghost-marker className="record-ghost-text">{ghostSuffix}</span>}
     </div>
     {ghost && ghostPos && <span
-      className="record-inline-ghost"
+      className={`record-inline-ghost${prefillText ? ' is-next-prefill' : ''}`}
       style={{ top: ghostPos.top, left: ghostPos.left, lineHeight: `${ghostPos.height}px` }}
-    >{ghostSuffix}<kbd>Tab</kbd></span>}
+    >{ghostSuffix}<kbd>Tab{prefillText ? ' 填入' : ''}</kbd></span>}
 
     {open && suggestions.length > 0 && <div className="record-suggest-panel" role="listbox" aria-label="病历常用短语">
       <div className="record-suggest-head">

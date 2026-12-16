@@ -10,6 +10,7 @@ import type { Encounter, EncounterStatus } from '@/domain/types';
 import { ENCOUNTER_STATUS, VISIT_TYPE_LABELS } from '@/domain/labels';
 import { ageFromBirthDate, dateKeyLocal, formatDate, formatTime, nowIso, todayLocal } from '@/services/id';
 import { saveEncounter, updateEncounterStatus } from '@/services/patientService';
+import { summarizeAppointmentStatuses } from '@/services/appointmentStatusService';
 import {
   adjustAppointmentSchedule, APPOINTMENT_DRAG_STEP_MINUTES, calculateDragTimes,
   findAppointmentConflicts, snapAppointmentMinutes, type AppointmentDragMode,
@@ -418,12 +419,15 @@ export function AppointmentsPage() {
 
   const stats = useMemo(() => {
     const dayItems = dentistAndKeywordMatches.filter((encounter) =>
-      dateKeyOfIso(encounter.scheduledAt) === selectedDate && encounter.status !== 'CANCELLED');
+      dateKeyOfIso(encounter.scheduledAt) === selectedDate);
+    const summary = summarizeAppointmentStatuses(dayItems);
+    const activeItems = dayItems.filter((encounter) => encounter.status !== 'CANCELLED' && !encounter.deletedAt);
     return {
-      total: dayItems.length,
-      newCount: dayItems.filter((encounter) => encounter.visitType === 'NEW').length,
-      followUp: dayItems.filter((encounter) => ['FOLLOW_UP', 'HYGIENE'].includes(encounter.visitType)).length,
-      arrived: dayItems.filter((encounter) => ['ARRIVED', 'IN_PROGRESS'].includes(encounter.status)).length,
+      ...summary,
+      total: summary.valid,
+      newCount: activeItems.filter((encounter) => encounter.visitType === 'NEW').length,
+      followUp: activeItems.filter((encounter) => ['FOLLOW_UP', 'HYGIENE'].includes(encounter.visitType)).length,
+      arrived: activeItems.filter((encounter) => ['ARRIVED', 'IN_PROGRESS'].includes(encounter.status)).length,
     };
   }, [dentistAndKeywordMatches, selectedDate]);
 
@@ -978,11 +982,12 @@ export function AppointmentsPage() {
                 : '拖动卡片改日期或时间，拖上下边缘改时长'}</span>}
             </div>
             {view === 'day' && (
-              <div className="appointment-summary" aria-label="当日预约统计，不含已取消">
-                <span><strong>{stats.total}</strong>预约</span>
+              <div className="appointment-summary" aria-label="当日预约统计，预约数不含已取消，取消单独统计">
+                <span title="未取消的预约与挂号"><strong>{stats.total}</strong>预约</span>
                 <span><strong>{stats.newCount}</strong>初诊</span>
                 <span><strong>{stats.followUp}</strong>复诊/复查</span>
                 <span><strong>{stats.arrived}</strong>到院/接诊中</span>
+                <span className={stats.cancelled ? 'has-cancelled' : ''} title="按原预约日期统计，不计入到院和完成"><strong>{stats.cancelled}</strong>已取消</span>
               </div>
             )}
           </div>

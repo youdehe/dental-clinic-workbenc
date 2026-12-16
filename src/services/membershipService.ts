@@ -7,6 +7,7 @@ import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
 import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
 import { issueCouponInstances, normalizeScope } from './couponService';
+import { MEMBERSHIP_TAG_NAME, syncPatientMembershipTag } from './membershipTagService';
 
 export const MEMBER_SETTINGS_ID = 'member-settings-default';
 
@@ -206,6 +207,8 @@ export async function saveMembership(input: SaveMembershipInput, actorId: string
       note: input.note?.trim() || undefined,
     };
     await db.memberships.put(saved);
+    // 按今天判断当前标签：未来卡不提前打标，补录的过期卡也不会重新获得会员标记。
+    await syncPatientMembershipTag(input.patientId);
     if (plan?.couponGrants?.length) {
       const grantKey = input.requestKey ? `membership:${input.requestKey}` : `membership:${saved.id}`;
       for (const grant of plan.couponGrants) {
@@ -251,7 +254,7 @@ export async function cancelMembership(membershipId: string, reason: string, act
   await requirePermission(actorId, 'action.memberManage', '当前员工没有取消会员卡的权限；已收卡费退款请在财务流水中另行核对。');
   const cancelReason = reason.trim();
   if (!cancelReason) throw new BusinessError('CANCEL_REASON_REQUIRED', '请填写取消原因。');
-  return db.transaction('rw', [db.memberships, db.outbox, db.auditEvents], async () => {
+  return db.transaction('rw', [db.memberships, db.patients, db.outbox, db.auditEvents], async () => {
     const before = await db.memberships.get(membershipId);
     if (!before || before.deletedAt) throw new BusinessError('MEMBERSHIP_NOT_FOUND', '会员卡不存在。');
     if (before.status === 'CANCELLED') throw new BusinessError('MEMBERSHIP_ALREADY_CANCELLED', '该会员卡已经取消。');
@@ -265,10 +268,11 @@ export async function cancelMembership(membershipId: string, reason: string, act
       syncVersion: before.syncVersion + 1,
     };
     await db.memberships.put(updated);
+    const remainsMember = await syncPatientMembershipTag(before.patientId);
     await queueUpsert('Membership', updated);
     await recordAudit({
       actorId, action: 'UPDATE', entityType: 'Membership', entityId: updated.id,
-      summary: `取消会员卡 ${before.planName}：${cancelReason}`, before, after: updated,
+      summary: `取消会员卡 ${before.planName}：${cancelReason}${remainsMember ? '' : '；系统“会员”标签已移除'}`, before, after: updated,
     });
     return updated;
   });

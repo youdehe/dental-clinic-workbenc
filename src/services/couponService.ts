@@ -1,13 +1,14 @@
 import { db } from '@/data/db';
 import type {
   CouponGrantRule, CouponGrantRun, CouponInstance, CouponRuleSnapshot, CouponTemplate,
-  MemberDiscountScope, MembershipLevel, Patient, ReceivableItem,
+  MemberDiscountScope, Membership, MembershipLevel, Patient, ReceivableItem,
 } from '@/domain/types';
 import { allocateIntegerAmounts } from '@/domain/chargePricing';
 import { hasPermission } from '@/domain/permissions';
 import { nowIso, todayLocal } from './id';
 import { recordAudit } from './audit';
 import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
+import { patientEffectiveTags } from './membershipTagService';
 
 export const COUPON_LEVEL_LABELS: Record<MembershipLevel, string> = {
   BASIC: '基础卡', VIP: 'VIP 卡', FAMILY: '家庭卡',
@@ -423,8 +424,10 @@ export async function findCouponRecipients(filter: CouponRecipientFilter): Promi
   const search = filter.search?.trim().toLowerCase();
   return patients.flatMap((patient) => {
     if (search && ![patient.name, patient.chartNo, patient.phone].some((value) => value?.toLowerCase().includes(search))) return [];
-    if (filter.patientTag && !patient.tags.includes(filter.patientTag)) return [];
-    const membership = currentMembership(byPatient.get(patient.id) ?? []);
+    const cards = byPatient.get(patient.id) ?? [];
+    const effectiveTags = patientEffectiveTags(patient, cards);
+    if (filter.patientTag && !effectiveTags.includes(filter.patientTag)) return [];
+    const membership = currentMembership(cards);
     if (filter.membershipStatus === 'ACTIVE' && !membership) return [];
     if (filter.membershipStatus === 'NONE' && membership) return [];
     if (filter.membershipLevel && filter.membershipLevel !== 'ALL' && membership?.level !== filter.membershipLevel) return [];
@@ -540,9 +543,12 @@ export async function deleteCouponGrantRule(id: string, actorId: string): Promis
   await recordAudit({ actorId, action: 'DELETE', entityType: 'CouponGrantRule', entityId: id, summary: `删除自动发券规则「${before.name}」`, before });
 }
 
-function matchesRuleAudience(rule: CouponGrantRule, patient: Patient, membershipLevel?: MembershipLevel): boolean {
+function matchesRuleAudience(rule: CouponGrantRule, patient: Patient, membershipLevel?: MembershipLevel, cards: Membership[] = []): boolean {
   if (rule.membershipLevels?.length && (!membershipLevel || !rule.membershipLevels.includes(membershipLevel))) return false;
-  if (rule.patientTags?.length && !rule.patientTags.some((tag) => patient.tags.includes(tag))) return false;
+  if (rule.patientTags?.length) {
+    const effectiveTags = patientEffectiveTags(patient, cards);
+    if (!rule.patientTags.some((tag) => effectiveTags.includes(tag))) return false;
+  }
   return true;
 }
 
@@ -622,7 +628,7 @@ export async function runAutomaticCouponGrants(source: 'STARTUP' | 'PAGE' | 'MAN
     for (const patient of patients) {
       const patientCards = memberships.filter((membership) => membership.patientId === patient.id);
       const level = currentMembership(patientCards)?.level;
-      if (!matchesRuleAudience(rule, patient, level)) continue;
+      if (!matchesRuleAudience(rule, patient, level, patientCards)) continue;
       let periodKey: string;
       if (rule.trigger === 'BIRTHDAY') {
         const window = inBirthdayWindow(rule, patient.birthDate, today);

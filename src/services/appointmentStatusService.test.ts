@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Encounter } from '@/domain/types';
-import { getNextAppointment, hasOtherPendingAppointment, isPendingAppointment } from './appointmentStatusService';
+import { getNextAppointment, hasOtherPendingAppointment, isPendingAppointment, summarizeAppointmentStatuses } from './appointmentStatusService';
 
 function encounter(id: string, patch: Partial<Encounter> = {}): Encounter {
   return {
@@ -39,6 +39,26 @@ describe('appointmentStatusService', () => {
     const today = encounter('today', { scheduledAt: '2026-12-14T01:00:00.000Z' });
     expect(getNextAppointment([today], 'p1', '2026-12-14')?.id).toBe('today');
     expect(getNextAppointment([today], 'p1', '2026-12-15')).toBeUndefined();
+  });
+
+  it('取消预约保留在总预约与取消统计中，但不计入到院、完成或有效预约', () => {
+    const summary = summarizeAppointmentStatuses([
+      encounter('booked'),
+      encounter('arrived', { status: 'ARRIVED', arrivedAt: '2026-12-20T02:10:00.000Z' }),
+      encounter('progress', { status: 'IN_PROGRESS' }),
+      encounter('completed', { status: 'COMPLETED', leftAt: '2026-12-20T03:00:00.000Z' }),
+      encounter('cancelled', {
+        status: 'CANCELLED',
+        arrivedAt: '2026-12-20T02:10:00.000Z',
+        completedAt: '2026-12-20T02:40:00.000Z',
+      }),
+      encounter('deleted-cancelled', { status: 'CANCELLED', deletedAt: '2026-12-20T04:00:00.000Z' }),
+    ]);
+    expect(summary).toEqual({ total: 5, valid: 4, arrived: 3, completed: 1, cancelled: 1 });
+  });
+
+  it('空日期范围的统计全部为零', () => {
+    expect(summarizeAppointmentStatuses([])).toEqual({ total: 0, valid: 0, arrived: 0, completed: 0, cancelled: 0 });
   });
 
   it('当前记录自身是预约，或患者另有有效预约时，今日流程圆点均为已预约', () => {

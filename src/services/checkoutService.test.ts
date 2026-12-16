@@ -99,6 +99,18 @@ describe('checkout amount allocation', () => {
   });
 });
 
+describe('createOrAppendReceivable robustness', () => {
+  it('历史项目缺少收费分类时仍可划价，使用提交分类而不是向 Table.get 传空主键', async () => {
+    await db.treatmentItems.update('ti-a', { category: undefined });
+    const result = await createOrAppendReceivable({
+      patientId: patient.id, encounterId: encounter.id, dentistId: actor.id,
+      wholeDiscountPercent: 100, lines: lines(),
+    }, actor.id);
+    expect(result.bill.items).toHaveLength(2);
+    expect(result.bill.items[0]).toMatchObject({ categoryId: undefined, category: '种植' });
+  });
+});
+
 describe('receiveReceivablePayment', () => {
   it('按所选项目部分收款，支持组合支付并保留剩余欠费', async () => {
     const created = await createOrAppendReceivable({

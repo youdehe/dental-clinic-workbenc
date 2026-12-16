@@ -141,7 +141,7 @@ export function DateTimePicker({
   const updatePosition = useCallback(() => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const popoverHeight = popoverRef.current?.offsetHeight ?? (inferredTime ? 442 : 390);
+    const popoverHeight = popoverRef.current?.offsetHeight ?? (inferredTime ? 486 : 434);
     const gap = 8;
     const spaceBelow = window.innerHeight - rect.bottom;
     const placement = spaceBelow < popoverHeight + gap && rect.top > spaceBelow ? 'top' : 'bottom';
@@ -234,6 +234,25 @@ export function DateTimePicker({
     if (date.getMonth() !== view.month || date.getFullYear() !== view.year) {
       setView({ year: date.getFullYear(), month: date.getMonth() });
     }
+  };
+
+  const selectQuickDay = (offset: number) => {
+    const now = new Date();
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12);
+    if (isDisabledDay(date)) return;
+    const next: Parts = {
+      ...draft,
+      year: date.getFullYear(), month: date.getMonth(), day: date.getDate(), empty: false,
+    };
+    // 日期选择可直接生效；带时间的选择保留当前时分，仍由“确定”校验时间范围。
+    if (inferredTime) {
+      setDraft(next);
+      setView({ year: next.year, month: next.month });
+      setError('');
+      return;
+    }
+    onChange(toValue(next, false, separator));
+    setOpen(false);
   };
 
   const selectNow = () => {
@@ -395,6 +414,26 @@ export function DateTimePicker({
           </div>}
 
           {error && <div className="dt-error" role="alert">{error}</div>}
+
+          <div className="dt-quick-row" role="group" aria-label="快捷日期">
+            {[
+              { label: '今天', offset: 0 },
+              { label: '昨天', offset: -1 },
+              { label: '明天', offset: 1 },
+            ].map((option) => {
+              const now = new Date();
+              const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + option.offset, 12);
+              const parts = { year: date.getFullYear(), month: date.getMonth(), day: date.getDate() };
+              const active = !draft.empty && sameDay(parts, draft);
+              return <button
+                key={option.label}
+                type="button"
+                className={active ? 'is-active' : ''}
+                disabled={isDisabledDay(date)}
+                onClick={() => selectQuickDay(option.offset)}
+              >{option.label}</button>;
+            })}
+          </div>
 
           <div className="dt-footer">
             <span className="dt-footer-left">

@@ -4,6 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { db } from '@/data/db';
 import type { FollowUp, FollowUpType, Patient } from '@/domain/types';
 import { followUpTypeLabel } from '@/domain/labels';
+import { getFollowUpTypeSettings } from '@/services/followUpTypeService';
 import { useSession } from '@/services/session';
 import {
   cancelFollowUp, deleteFollowUp, formatFollowUpTime,
@@ -11,15 +12,6 @@ import {
 import { FollowUpExecutionModal } from '@/components/FollowUpExecutionModal';
 import { FollowUpPlanModal } from '@/components/FollowUpPlanModal';
 import { Field, Modal, useToast } from '@/components/ui';
-
-const TYPE_OPTIONS: FollowUpType[] = ['POST_OP', 'VISIT', 'PERIODONTAL', 'MATERIAL', 'REPORT'];
-const TYPE_SHORT: Record<FollowUpType, string> = {
-  POST_OP: '术后回访',
-  VISIT: '就诊回访',
-  PERIODONTAL: '牙周复查',
-  MATERIAL: '资料回访',
-  REPORT: '报告沟通',
-};
 
 type StatusFilter = 'ALL' | 'PENDING' | 'DONE' | 'CANCELLED';
 
@@ -52,6 +44,17 @@ export function FollowUpPanel({ patient }: { patient: Patient }) {
     [] as FollowUp[],
   ) ?? [];
   const users = useLiveQuery(() => db.users.toArray(), [], []) ?? [];
+  const typeSettings = useLiveQuery(() => getFollowUpTypeSettings(), [], { version: 1 as const, types: [], projects: [], contents: [] });
+  const typeOptions = useMemo(() => {
+    const configured = (typeSettings?.types ?? []).map((item) => ({
+      value: item.legacyCode ?? item.id,
+      label: item.name,
+    }));
+    const used = followUps.map((item) => ({ value: item.type, label: followUpTypeLabel(item) }));
+    return [...configured, ...used.filter((item) => !configured.some((option) => option.value === item.value)
+      && !configured.some((option) => option.label === item.label))]
+      .filter((item, index, list) => list.findIndex((entry) => entry.value === item.value) === index);
+  }, [typeSettings?.types, followUps]);
 
   const [statusDraft, setStatusDraft] = useState<StatusFilter>('ALL');
   const [typeDraft, setTypeDraft] = useState<'ALL' | FollowUpType>('ALL');
@@ -74,7 +77,7 @@ export function FollowUpPanel({ patient }: { patient: Patient }) {
 
   const filtered = useMemo(() => followUps.filter((item) => {
     if (filters.status !== 'ALL' && effectiveStatus(item) !== filters.status) return false;
-    if (filters.type !== 'ALL' && item.type !== filters.type) return false;
+    if (filters.type !== 'ALL' && item.type !== filters.type && item.typeId !== filters.type) return false;
     if (filters.assignee !== 'ALL' && item.assigneeId !== filters.assignee) return false;
     return true;
   }).sort((a, b) => b.dueDate.localeCompare(a.dueDate)), [followUps, filters]);
@@ -169,7 +172,7 @@ export function FollowUpPanel({ patient }: { patient: Patient }) {
             <span className="fu-select-wrap">
               <select value={typeDraft} onChange={(event) => setTypeDraft(event.target.value as 'ALL' | FollowUpType)}>
                 <option value="ALL">全部</option>
-                {TYPE_OPTIONS.map((value) => <option key={value} value={value}>{TYPE_SHORT[value]}</option>)}
+                {typeOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select>
               <ChevronDown size={13} />
             </span>

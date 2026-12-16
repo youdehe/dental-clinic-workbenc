@@ -266,6 +266,34 @@ export interface DoctorSchedule extends BaseEntity {
   note?: string;
 }
 
+/** 处置保存（暂不收费）时的划价行快照，供后续收费直接回填。 */
+export interface TreatmentDraftItem {
+  catalogItemId?: ID;
+  code: string;
+  name: string;
+  unit: string;
+  tooth: string;
+  region: string;
+  quantity: number;
+  discount: number;
+  nurseId: string;
+  dentistId: string;
+  optionIds: string[];
+  unitPriceFen: number;
+  resolvedName?: string;
+  resolvedCode?: string;
+  pricingRole?: TreatmentItem['pricingRole'];
+  optionSourceRows?: number[];
+  optionName?: string;
+}
+
+export interface TreatmentDraft {
+  items: TreatmentDraftItem[];
+  wholeDiscount?: number;
+  note?: string;
+  savedAt: string;
+}
+
 export interface Encounter extends BaseEntity {
   patientId: ID;
   dentistId: ID;
@@ -305,6 +333,8 @@ export interface Encounter extends BaseEntity {
   diagnosis?: string;
   treatmentPlan?: string;
   treatment?: string;
+  /** 已保存但尚未生成应收单的处置划价草稿；收费成功后清空。 */
+  treatmentDraft?: TreatmentDraft;
   /** 医嘱，随本次病历保存。 */
   orders?: string;
   notes?: string;

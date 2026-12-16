@@ -14,8 +14,9 @@ import {
   ageFromBirthDate, ageGroupTags, CHILD_TAG, dateKeyLocal, downloadBlob, formatBytes, formatDate, SENIOR_TAG, todayLocal,
 } from '@/services/id';
 import { formatMoneyFen } from '@/services/financeService';
-import { buildFinancialLinkIndex } from '@/services/clinicalFinancialLinkService';
-import { getNextAppointment } from '@/services/appointmentStatusService';
+import { buildFinancialLinkIndex, preferredCheckoutBillId } from '@/services/clinicalFinancialLinkService';
+import { getNextAppointment, summarizeAppointmentStatuses } from '@/services/appointmentStatusService';
+import { MEMBERSHIP_TAG_NAME, patientEffectiveTags } from '@/services/membershipTagService';
 import { getAssetBlob, removeAsset } from '@/services/assetService';
 import { useSession } from '@/services/session';
 import { Badge, Button, EmptyState, Field, Modal, Notice, useToast } from '@/components/ui';
@@ -28,9 +29,13 @@ import {
 } from '@/services/recordSettingsService';
 import { ConsultationPanel } from '@/components/ConsultationPanel';
 import { FollowUpPanel } from '@/components/FollowUpPanel';
+import { TreatmentRecordPanel } from '@/components/TreatmentRecordPanel';
+import { TreatmentRecordDetailModal } from '@/components/TreatmentRecordDetailModal';
+import { buildTreatmentRecordGroups } from '@/services/treatmentRecordService';
 import { TreatmentPricingModal } from '@/components/TreatmentPricingModal';
 import { CheckoutModal } from '@/pages/CheckoutPage';
 import { ChargeManagementPanel } from '@/components/ChargeManagementPanel';
+import { PatientTechConsumablePanel } from '@/components/PatientTechConsumablePanel';
 import { MembershipPanel } from '@/components/MemberOperations';
 import { OralExamPanel } from '@/components/OralExamPanel';
 import { PeriodontalCreateModal } from '@/components/PeriodontalCreateModal';
@@ -110,6 +115,7 @@ export function PatientDetailPage() {
   }, [labOrderKey], new Map<string, number>());
   const allPatients = useLiveQuery(() => db.patients.filter((item) => !item.deletedAt && item.status !== 'MERGED').toArray(), [], []) ?? [];
   const patientBills = useLiveQuery(() => db.receivables.where('patientId').equals(patientId).toArray(), [patientId]) ?? [];
+  const membershipCards = useLiveQuery(() => db.memberships.where('patientId').equals(patientId).toArray(), [patientId]) ?? [];
   const familyRelations = useLiveQuery(() => listFamilyRelations(patientId), [patientId], []) ?? [];
   const familyPatients = useLiveQuery(() => db.patients.toArray(), [], []) ?? [];
   const familyPatientMap = useMemo(() => new Map(familyPatients.map((item) => [item.id, item])), [familyPatients]);
@@ -141,6 +147,9 @@ export function PatientDetailPage() {
   const [recordOpen, setRecordOpen] = useState(false);
   const [recordTarget, setRecordTarget] = useState<Encounter | null>(null);
   const [pricingOpen, setPricingOpen] = useState(false);
+  const [pricingEncounter, setPricingEncounter] = useState<Encounter | null>(null);
+  const [pricingMode, setPricingMode] = useState<'TREAT' | 'CHARGE'>('TREAT');
+  const [treatmentDetailId, setTreatmentDetailId] = useState<string | null>(null);
   const [checkoutBillId, setCheckoutBillId] = useState<string | null>(null);
   const [encounterDraft, setEncounterDraft] = useState<{ patientId: string; registered: boolean } | null>(null);
   const [bookingPatientId, setBookingPatientId] = useState<string | null>(null);
@@ -165,6 +174,7 @@ export function PatientDetailPage() {
   const [recordDateTo, setRecordDateTo] = useState('');
   const [recordFilter, setRecordFilter] = useState({ from: '', to: '' });
   const [visitIncludeCancelled, setVisitIncludeCancelled] = useState(false);
+  const [visitCancelledOnly, setVisitCancelledOnly] = useState(false);
   const [visitDateFrom, setVisitDateFrom] = useState('');
   const [visitDateTo, setVisitDateTo] = useState('');
   const [visitFilter, setVisitFilter] = useState({ from: '', to: '' });
@@ -246,13 +256,38 @@ export function PatientDetailPage() {
     });
     return map;
   }, [recentEncounters]);
+  const dateFilteredVisits = encounters.filter((item) => {
+    if (item.deletedAt) return false;
+    const day = dateKeyLocal(item.scheduledAt);
+    if (visitFilter.from && day < visitFilter.from) return false;
+    if (visitFilter.to && day > visitFilter.to) return false;
+    return true;
+  });
+  const visitStats = summarizeAppointmentStatuses(dateFilteredVisits);
 
   if (!patient) return <EmptyState title="患者不存在或已合并" description="请返回患者列表重新选择；合并记录保留交叉索引。" action={<Button onClick={() => navigate('/patients')}>返回患者中心</Button>} />;
 
   const currentEncounter = encounters.find((item) => item.status !== 'CANCELLED' && item.status !== 'BOOKED')
     ?? encounters.find((item) => item.status !== 'CANCELLED') ?? null;
-  const openPricing = () => {
-    if (!currentEncounter) { toast('该患者还没有就诊记录，请先挂号或新建预约后再划价收费。', 'info'); return; }
+  const treatmentGroups = buildTreatmentRecordGroups({ encounters, receivables: patientBills, users });
+  const treatmentDetailGroup = treatmentGroups.find((group) => group.encounter.id === treatmentDetailId) ?? null;
+  const openPricing = (encounter?: Encounter, intent: 'TREAT' | 'CHARGE' = 'TREAT') => {
+    const target = encounter ?? currentEncounter;
+    if (!target) { toast('该患者还没有就诊记录，请先挂号或新建预约后再划价收费。', 'info'); return; }
+    if (intent === 'CHARGE') {
+      const summary = treatmentGroups.find((group) => group.encounter.id === target.id);
+      const billId = preferredCheckoutBillId(summary ? {
+        billIds: summary.receivableIds,
+        outstandingFen: summary.outstandingFen ?? 0,
+      } : undefined);
+      if (billId) { setCheckoutBillId(billId); return; }
+      if (summary?.receivableIds.length) {
+        toast('本次就诊的应收单已结清；如需补充处置，请点“处置”追加项目。', 'info');
+        return;
+      }
+    }
+    setPricingMode(intent);
+    setPricingEncounter(target);
     setPricingOpen(true);
   };
 
@@ -280,7 +315,8 @@ export function PatientDetailPage() {
   const age = ageFromBirthDate(patient.birthDate, patient.age);
   // 年龄派生标签只用于展示：不写入患者标签库，年龄变化后自动更新。
   const autoTags = ageGroupTags(age);
-  const displayTags = [...new Set([...autoTags, ...patient.tags.filter((tag) => tag !== '演示数据')])];
+  const effectivePatientTags = patientEffectiveTags(patient, membershipCards);
+  const displayTags = [...new Set([...autoTags, ...effectivePatientTags.filter((tag) => tag !== '演示数据')])];
   const creator = userMap.get(patient.createdBy ?? creatorAudit?.actorId ?? '');
   // 与患者列表、今日工作台共用同一应收余额口径，包含未关联就诊的账单。
   const patientOutstandingFen = buildFinancialLinkIndex(patientBills).byPatient.get(patientId)?.outstandingFen ?? 0;
@@ -307,7 +343,7 @@ export function PatientDetailPage() {
   const notConnected = (label: string) => toast(`${label}尚未接入患者级业务数据，当前不会展示模拟记录。`, 'info');
 
   const openTagEditor = () => {
-    setTagDraft(patient.tags.filter((tag) => tag !== '演示数据'));
+    setTagDraft(effectivePatientTags.filter((tag) => tag !== '演示数据'));
     setTagInput('');
     setTagOpen(true);
   };
@@ -358,12 +394,9 @@ export function PatientDetailPage() {
     if (recordFilter.to && day > recordFilter.to) return false;
     return true;
   });
-  const visitEncounters = encounters.filter((item) => {
-    if (item.status === 'CANCELLED' && !visitIncludeCancelled) return false;
-    const day = dateKeyLocal(item.scheduledAt);
-    if (visitFilter.from && day < visitFilter.from) return false;
-    if (visitFilter.to && day > visitFilter.to) return false;
-    return !item.deletedAt;
+  const visitEncounters = dateFilteredVisits.filter((item) => {
+    if (visitCancelledOnly) return item.status === 'CANCELLED';
+    return item.status !== 'CANCELLED' || visitIncludeCancelled;
   });
   const visitAllExpanded = visitEncounters.length > 0 && visitEncounters.every((item) => !collapsedVisitIds.has(item.id));
   const toggleVisit = (id: string) => {
@@ -506,11 +539,13 @@ export function PatientDetailPage() {
                   {nextAppointment && <span className="patient-status-tag appointment patient-appointment-tag" title={`下次预约 ${formatDate(nextAppointment.scheduledAt, true)}`}>预约</span>}
                   <button type="button" className="patient-name-plus" title="添加患者标签" aria-label="添加患者标签" onClick={openTagEditor}><Plus size={13} /></button>
                   {displayTags.map((tag) => {
-                    const auto = autoTags.includes(tag);
+                    const auto = autoTags.includes(tag) || tag === MEMBERSHIP_TAG_NAME;
                     const color = tagColorMap.get(tag) ?? (tag === CHILD_TAG ? '#3d7bd6' : tag === SENIOR_TAG ? '#b67524' : undefined);
-                    const hint = auto
-                      ? `自动标签：按年龄 ${age} 岁判定（${tag === CHILD_TAG ? '小于 14 岁' : '60 岁及以上'}）`
-                      : `患者标签：${tag}${color ? '' : '（未在标签管理中登记）'}`;
+                    const hint = tag === MEMBERSHIP_TAG_NAME
+                      ? '系统标签：当前存在生效会员卡；到期、待生效或取消后自动移除'
+                      : auto
+                        ? `自动标签：按年龄 ${age} 岁判定（${tag === CHILD_TAG ? '小于 14 岁' : '60 岁及以上'}）`
+                        : `患者标签：${tag}${color ? '' : '（未在标签管理中登记）'}`;
                     return (
                       <span
                         key={tag}
@@ -589,7 +624,7 @@ export function PatientDetailPage() {
                 <SectionTitle title="患者信息" />
                 <div className="patient-background-grid">
                   <InfoLine label="患者来源" value={patient.sourceChannel || patient.source || ''} />
-                  <InfoLine label="患者标签" value={patient.tags.join('、')} />
+                  <InfoLine label="患者标签" value={effectivePatientTags.join('、')} />
                   <InfoLine label="联系地址" value={patient.address || ''} />
                   <InfoLine label="患者职业" value={patient.occupation || ''} />
                 </div>
@@ -650,7 +685,14 @@ export function PatientDetailPage() {
                     全部展开
                   </label>
                   <label className="emr-check visit-cancelled-check">
-                    <input type="checkbox" checked={visitIncludeCancelled} onChange={(event) => setVisitIncludeCancelled(event.target.checked)} />
+                    <input
+                      type="checkbox"
+                      checked={visitIncludeCancelled || visitCancelledOnly}
+                      onChange={(event) => {
+                        setVisitIncludeCancelled(event.target.checked);
+                        setVisitCancelledOnly(false);
+                      }}
+                    />
                     包含已取消
                   </label>
                 </div>
@@ -704,12 +746,52 @@ export function PatientDetailPage() {
                 </div>
               </div>
 
+              <div className="visit-status-summary" aria-label="当前日期范围预约统计，取消不计入到院和完成">
+                <div className="visit-status-summary-item">
+                  <span>总预约</span><strong>{visitStats.total}</strong>
+                </div>
+                <div className="visit-status-summary-item">
+                  <span>有效预约</span><strong>{visitStats.valid}</strong>
+                </div>
+                <div className="visit-status-summary-item">
+                  <span>已到院</span><strong>{visitStats.arrived}</strong>
+                </div>
+                <div className="visit-status-summary-item">
+                  <span>已完成</span><strong>{visitStats.completed}</strong>
+                </div>
+                <button
+                  type="button"
+                  className={`visit-status-summary-item is-cancelled${visitCancelledOnly ? ' is-active' : ''}`}
+                  aria-pressed={visitCancelledOnly}
+                  disabled={visitStats.cancelled === 0}
+                  title={visitStats.cancelled ? '只看当前日期范围内已取消的预约' : '当前日期范围没有取消记录'}
+                  onClick={() => {
+                    setVisitCancelledOnly((current) => !current);
+                    setVisitIncludeCancelled(true);
+                  }}
+                >
+                  <span>已取消</span><strong>{visitStats.cancelled}</strong>
+                </button>
+                <span className="visit-status-summary-note">按原预约日期统计 · 取消不计入到院与完成</span>
+              </div>
+
+              {visitCancelledOnly && (
+                <div className="visit-cancelled-filter-notice">
+                  <span>正在只看已取消预约（{visitStats.cancelled}）</span>
+                  <button type="button" onClick={() => { setVisitCancelledOnly(false); setVisitIncludeCancelled(true); }}>返回全部记录</button>
+                </div>
+              )}
+
               {visitEncounters.length === 0 ? (
                 <EmptyState
                   compact
                   icon={<CalendarPlus size={26} strokeWidth={1.5} />}
-                  title="暂无就诊记录"
-                  description="当前日期范围内没有预约或挂号记录，可调整筛选条件或为患者新建预约。"
+                  title={visitCancelledOnly ? '当前范围没有取消记录' : visitStats.total > 0 ? '没有符合显示条件的记录' : '暂无就诊记录'}
+                  description={visitCancelledOnly
+                    ? '取消记录仍保留在统计中；可返回全部记录查看有效预约。'
+                    : visitStats.total > 0
+                      ? '当前隐藏了已取消预约，可勾选“包含已取消”或点击上方取消数量查看。'
+                      : '当前日期范围内没有预约或挂号记录，可调整筛选条件或为患者新建预约。'}
                   action={<Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={openBooking}>新建预约</Button>}
                 />
               ) : (
@@ -985,18 +1067,21 @@ export function PatientDetailPage() {
           {tab === 'follow' && <FollowUpPanel patient={patient} />}
 
           {tab === 'treatments' && (
-            <RecordPanel title="处置记录" description="显示本次就诊中已经记录的诊断与处置内容。" action={<Button size="sm" onClick={() => setEncounterDraft({ patientId: patient.id, registered: false })}>新建就诊</Button>}>
-              <RecordList rows={encounters.filter((item) => item.treatment || item.diagnosis).map((item) => ({
-                title: item.treatment || item.diagnosis || '就诊处置', meta: `${formatDate(item.scheduledAt, true)}${item.diagnosis && item.treatment ? ` · 诊断：${item.diagnosis}` : ''}`,
-                status: ENCOUNTER_STATUS[item.status], onClick: () => setRecordTarget(item),
-              }))} empty="暂无处置内容；可在就诊记录中填写诊断与治疗" />
-            </RecordPanel>
+            <TreatmentRecordPanel
+              encounters={encounters}
+              receivables={patientBills}
+              users={users}
+              onAdd={() => openPricing()}
+              onPriceEncounter={(encounter) => openPricing(encounter, 'TREAT')}
+              onCheckout={(billId) => setCheckoutBillId(billId)}
+              onViewDetail={(encounterId) => setTreatmentDetailId(encounterId)}
+            />
           )}
 
           {tab === 'disinfection' && <PatientDisinfectionTrace patientId={patient.id} encounterId={linkedEncounterId ?? undefined} />}
 
           {tab === 'finance' && (
-            <ChargeManagementPanel patientId={patient.id} onAddCharge={openPricing} />
+            <ChargeManagementPanel patientId={patient.id} onAddCharge={() => openPricing(undefined, 'CHARGE')} />
           )}
 
           {tab === 'lab' && (
@@ -1031,7 +1116,13 @@ export function PatientDetailPage() {
 
           {tab === 'membership' && <MembershipPanel patient={patient} onGoToFinance={() => changeTab('finance')} />}
           {tab === 'consultations' && <ConsultationPanel patient={patient} />}
-          {tab === 'consumables' && <UnavailablePanel title="技耗收费" description="患者级耗材计费与技耗分离尚未接入；真实诊疗收费请查看“收费管理”。" action={<Button size="sm" onClick={() => changeTab('finance')}>查看收费管理</Button>} />}
+          {tab === 'consumables' && (
+            <PatientTechConsumablePanel
+              patientId={patient.id}
+              onAddCharge={() => openPricing(undefined, 'CHARGE')}
+              onOpenFinance={() => changeTab('finance')}
+            />
+          )}
           {tab === 'prescriptions' && <UnavailablePanel title="处方管理" description="处方开具、药品配伍与签署功能尚未接入，当前不显示模拟处方。" />}
         </main>
       </div>
@@ -1058,9 +1149,11 @@ export function PatientDetailPage() {
               ? tagDraft.map((tag) => {
                 const color = tagColorMap.get(tag);
                 return (
-                  <i key={tag} style={color ? { background: `${color}1f`, color } : undefined}>
+                  <i key={tag} className={tag === MEMBERSHIP_TAG_NAME ? 'system-membership-tag' : ''} title={tag === MEMBERSHIP_TAG_NAME ? '由有效会员卡自动维护，不能手工移除' : undefined} style={color ? { background: `${color}1f`, color } : undefined}>
                     {tag}
-                    <button type="button" aria-label={`移除标签 ${tag}`} onClick={() => toggleTag(tag)}><X size={10} /></button>
+                    {tag === MEMBERSHIP_TAG_NAME
+                      ? <span className="patient-system-tag-mark">自动</span>
+                      : <button type="button" aria-label={`移除标签 ${tag}`} onClick={() => toggleTag(tag)}><X size={10} /></button>}
                   </i>
                 );
               })
@@ -1071,8 +1164,8 @@ export function PatientDetailPage() {
             {tagSuggestions.map((tag) => {
               const color = tagColorMap.get(tag);
               return (
-                <button key={tag} type="button" className={tagDraft.includes(tag) ? 'active' : ''} onClick={() => toggleTag(tag)}>
-                  {tagDraft.includes(tag) ? <Check size={12} /> : <Plus size={12} />}
+                <button key={tag} type="button" className={tagDraft.includes(tag) ? 'active' : ''} disabled={tag === MEMBERSHIP_TAG_NAME} title={tag === MEMBERSHIP_TAG_NAME ? '开通有效会员卡后自动添加，到期或取消后自动移除' : undefined} onClick={() => toggleTag(tag)}>
+                  {tag === MEMBERSHIP_TAG_NAME ? <span className="patient-system-tag-mark">自动</span> : tagDraft.includes(tag) ? <Check size={12} /> : <Plus size={12} />}
                   {color && <i className="patient-tag-dot" style={{ background: color }} />}
                   {tag}
                 </button>
@@ -1108,11 +1201,25 @@ export function PatientDetailPage() {
       <TreatmentPricingModal
         open={pricingOpen}
         patient={patient}
-        encounter={currentEncounter}
-        mode="CHARGE"
-        onClose={() => setPricingOpen(false)}
+        encounter={pricingEncounter ?? currentEncounter}
+        mode={pricingMode}
+        onClose={() => { setPricingOpen(false); setPricingEncounter(null); }}
         onCharged={(billId) => setCheckoutBillId(billId)}
       />
+      <TreatmentRecordDetailModal
+        group={treatmentDetailGroup}
+        onClose={() => setTreatmentDetailId(null)}
+        onPrice={(encounterId) => {
+          const target = encounters.find((item) => item.id === encounterId);
+          setTreatmentDetailId(null);
+          if (target) openPricing(target, 'TREAT');
+        }}
+        onCheckout={(billId) => {
+          setTreatmentDetailId(null);
+          setCheckoutBillId(billId);
+        }}
+      />
+
       <CheckoutModal billId={checkoutBillId} onClose={() => setCheckoutBillId(null)} />
       <AppointmentDrawer
         open={!!bookingPatientId}

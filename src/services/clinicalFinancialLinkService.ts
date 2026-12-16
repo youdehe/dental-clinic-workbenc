@@ -46,6 +46,20 @@ export function isActiveIncome(transaction: FinanceTransaction): boolean {
   return !transaction.deletedAt && transaction.status === 'ACTIVE' && transaction.type === 'INCOME';
 }
 
+/** 同一就诊有多张有效应收单时，优先打开最近一张仍有欠费的账单。 */
+export function preferredCheckoutBillId(
+  summary: Pick<EncounterFinancialSummary, 'billIds' | 'outstandingFen'> | undefined,
+  billById?: ReadonlyMap<string, Receivable>,
+): string | undefined {
+  if (!summary?.outstandingFen || summary.outstandingFen <= 0) return undefined;
+  for (let index = summary.billIds.length - 1; index >= 0; index -= 1) {
+    const id = summary.billIds[index];
+    const bill = billById?.get(id);
+    if (!bill || Math.max(0, bill.totalFen - bill.receivedFen) > 0) return id;
+  }
+  return undefined;
+}
+
 export function buildFinancialLinkIndex(
   receivables: Receivable[],
   transactions: FinanceTransaction[] = [],

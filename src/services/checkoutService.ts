@@ -393,8 +393,12 @@ export async function createOrAppendReceivable(
       line.pricingOptionSourceRows = resolved.pricingOptionSourceRows;
       line.pricingOptionName = resolved.pricingOptionName;
       line.kind = catalogItem.kind ?? 'UNCONFIRMED';
-      line.categoryId = catalogItem.category;
-      line.category = (await db.chargeCategories.get(catalogItem.category))?.name ?? line.category;
+      const categoryId = typeof catalogItem.category === 'string' && catalogItem.category ? catalogItem.category : undefined;
+      line.categoryId = categoryId;
+      // 历史目录可能缺少 category；不能把 undefined 传给 Dexie Table.get。
+      if (categoryId) {
+        line.category = (await db.chargeCategories.get(categoryId))?.name ?? line.category;
+      }
       line.inventoryItemId = stockedConsumable ? inventoryItemId : undefined;
       line.consumablePricingMode = pricingMode;
       const rawReason: unknown = line.manualPriceReason;

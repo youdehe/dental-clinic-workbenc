@@ -99,7 +99,6 @@ export function FollowUpTypeSettingsModal({ initialTypeId, initialProjectId, onC
   };
 
   const renderColumn = (level: FollowUpConfigLevel, title: string, rows: FollowUpConfigNode[], selectedId: string, onSelect: (id: string) => void) => {
-    const activeIndex = rows.findIndex((item) => item.id === selectedId);
     return <section className="followup-config-column" key={level}>
       <header><h3>{title}</h3><span>{rows.length}</span></header>
       <div className="followup-config-list">
@@ -137,8 +136,8 @@ export function FollowUpTypeSettingsModal({ initialTypeId, initialProjectId, onC
         </div>}
       </div>
       <button type="button" className="followup-config-add" onClick={() => startAdd(level)}><Plus size={14} />新增</button>
-      {level === 'projects' && activeIndex < 0 && <span className="followup-config-column-hint">请先选择回访类型</span>}
-      {level === 'contents' && activeIndex < 0 && <span className="followup-config-column-hint">请先选择回访项目</span>}
+      {level === 'projects' && !typeId && <span className="followup-config-column-hint">请先选择回访类型</span>}
+      {level === 'contents' && !projectId && <span className="followup-config-column-hint">请先选择回访项目</span>}
     </section>;
   };
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applySuggestionText, buildSuggestionIndex, detectSpecialties, getInlineGhost, getSuggestionQuery, getSuggestions,
+  applySuggestionText, buildSuggestionIndex, detectSpecialties, getInlineGhost, getNextFieldPrefill, getSuggestionQuery, getSuggestions,
   nextCompletionChunk, splitSuggestionSegments,
 } from './clinicalSuggestionService';
 
@@ -33,6 +33,24 @@ describe('clinicalSuggestionService', () => {
     expect(index.some((item) => item.source === '词条')).toBe(true);
     expect(index.some((item) => item.source === '规范词库')).toBe(true);
     expect(index.filter((item) => item.field === 'orders').length).toBeGreaterThan(3);
+  });
+
+  it('下一段预填根据主诉关键词选择现病史，并带入明确牙位', () => {
+    const index = buildSuggestionIndex({ templates: [], phrases: [] });
+    const prefill = getNextFieldPrefill(index, {
+      field: 'presentIllness',
+      previousText: '16牙冷热刺激痛 3 天',
+      specialties: ['endodontics'],
+    });
+    expect(prefill).not.toBeNull();
+    expect(prefill?.field).toBe('presentIllness');
+    expect(prefill?.content).toContain('冷热刺激');
+    expect(prefill?.content).toContain('16牙');
+  });
+
+  it('没有前序病历时不生成下一段预填，避免无依据填写', () => {
+    const index = buildSuggestionIndex({ templates: [], phrases: [] });
+    expect(getNextFieldPrefill(index, { field: 'presentIllness', previousText: '' })).toBeNull();
   });
 
   it('按当前字段和关键词给出候选，专科候选优先', () => {

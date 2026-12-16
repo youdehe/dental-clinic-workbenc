@@ -40,6 +40,7 @@ import { IntegrationsPage } from '@/pages/IntegrationsPage';
 import { AiSettingsPage } from '@/pages/AiSettingsPage';
 import { MemberSettingsPage } from '@/pages/MemberSettingsPage';
 import { runAutomaticCouponGrants } from '@/services/couponService';
+import { reconcileAllPatientMembershipTags } from '@/services/membershipTagService';
 import { checkOfficialPriceNotices, getOrCreatePriceSyncState } from '@/services/officialPriceSyncService';
 import { ensureRoutineTaskInstances, ensureRoutineTemplates } from '@/services/routineService';
 import { todayLocal } from '@/services/id';
@@ -98,6 +99,7 @@ export default function App() {
     void ensureRoutineTemplates()
       .then(() => ensureRoutineTaskInstances(todayLocal()))
       .catch((error) => console.error('例行工作提醒初始化失败', error));
+    void reconcileAllPatientMembershipTags().catch((error) => console.error('会员标签核对失败', error));
   }, []);
   useEffect(() => {
     // 应用启动后延迟做一次受限频的公开通知检查；应用关闭时不会运行，也不发送业务数据。

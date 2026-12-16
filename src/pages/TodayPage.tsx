@@ -13,10 +13,11 @@ import type { Encounter, FollowUpStatus, FollowUpType } from '@/domain/types';
 import { dateKeyLocal, formatDate, formatTime, nowIso, todayLocal } from '@/services/id';
 import { hasSavedMedicalRecord, saveEncounter, undoEncounterStep, updateEncounterStatus } from '@/services/patientService';
 import { isPendingAppointment, hasOtherPendingAppointment } from '@/services/appointmentStatusService';
+import { patientEffectiveTags } from '@/services/membershipTagService';
 import type { UndoEncounterStep } from '@/services/patientService';
 import { formatMoneyFen } from '@/services/financeService';
 import { formatFollowUpTime } from '@/services/followUpService';
-import { buildFinancialLinkIndex, getEncounterFinancialSummary } from '@/services/clinicalFinancialLinkService';
+import { buildFinancialLinkIndex, getEncounterFinancialSummary, preferredCheckoutBillId } from '@/services/clinicalFinancialLinkService';
 import { isOpenException } from '@/services/disinfectionService';
 import { DEFAULT_EXPIRY_WARN_DAYS, daysToExpiry } from '@/services/inventoryService';
 import { buildLabProgressNotices } from '@/services/labNotificationService';
@@ -143,6 +144,7 @@ export function TodayPage() {
 
   const encounters = useLiveQuery(() => db.encounters.toArray(), [], []) ?? [];
   const patients = useLiveQuery(() => db.patients.toArray(), [], []) ?? [];
+  const memberships = useLiveQuery(() => db.memberships.toArray(), [], []) ?? [];
   const users = useLiveQuery(() => db.users.toArray(), [], []) ?? [];
   const followUps = useLiveQuery(() => db.followUps.toArray(), [], []) ?? [];
   const finances = useLiveQuery(() => db.financeTransactions.toArray(), [], []) ?? [];
@@ -161,6 +163,16 @@ export function TodayPage() {
   const labFactoriesForAlerts = useLiveQuery(() => db.labFactories.toArray(), [], []) ?? [];
 
   const patientMap = new Map(patients.map((patient) => [patient.id, patient]));
+  const membershipsByPatient = new Map<string, typeof memberships>();
+  memberships.forEach((card) => {
+    const list = membershipsByPatient.get(card.patientId) ?? [];
+    list.push(card);
+    membershipsByPatient.set(card.patientId, list);
+  });
+  const effectiveTagsForPatient = (patientId: string) => {
+    const patient = patientMap.get(patientId);
+    return patient ? patientEffectiveTags(patient, membershipsByPatient.get(patientId), today) : [];
+  };
   const userMap = new Map(users.map((user) => [user.id, user.name]));
   const dentists = users.filter((user) => ['DENTIST', 'ADMIN'].includes(user.role) && user.active);
 
@@ -419,12 +431,12 @@ export function TodayPage() {
 
   const openPayment = (encounter: Encounter, paid: boolean) => {
     const summary = getEncounterFinancialSummary(financialIndex, encounter);
-    const billId = summary.billIds[0];
-    if (billId && summary.outstandingFen > 0) {
+    const billId = preferredCheckoutBillId(summary, financialIndex.billById);
+    if (billId) {
       setCheckoutBillId(billId);
       return;
     }
-    if (paid) {
+    if (paid || summary.hasReceivable) {
       navigate(`/patients/${encounter.patientId}?tab=finance`);
       return;
     }
@@ -739,8 +751,8 @@ export function TodayPage() {
                           <span className="replica-patient-tags">
                             {billOutstanding > 0 && <em className="replica-patient-tag arrears" title={`欠费 ${formatMoneyFen(billOutstanding)} 元，点击右侧收费继续收款`}>欠费</em>}
                             {hasAppointment && <em className="replica-patient-tag appointment" title="该患者已有待就诊预约">预约</em>}
-                            {patient?.tags.filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).slice(0, 3).map((tag) => <em key={tag} className={`replica-patient-tag ${patientTagTone(tag)}`} title={tag}>{tag.slice(0, 1)}</em>)}
-                            {patient && patient.tags.filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).length > 3 && <em className="replica-patient-tag more" title={patient.tags.join('、')}>+{patient.tags.filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).length - 3}</em>}
+                            {effectiveTagsForPatient(encounter.patientId).filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).slice(0, 3).map((tag) => <em key={tag} className={`replica-patient-tag ${patientTagTone(tag)}`} title={tag === '会员' ? '当前有效会员卡' : tag}>{tag.slice(0, 1)}</em>)}
+                            {patient && effectiveTagsForPatient(encounter.patientId).filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).length > 3 && <em className="replica-patient-tag more" title={effectiveTagsForPatient(encounter.patientId).join('、')}>+{effectiveTagsForPatient(encounter.patientId).filter((tag) => tag !== '演示数据' && !(billOutstanding > 0 && tag === '欠费')).length - 3}</em>}
                           </span>
                           {patient?.tags.includes('演示数据') && <em className="demo-flag">演示</em>}
                           </div>

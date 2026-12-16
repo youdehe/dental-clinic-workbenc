@@ -3,6 +3,7 @@ import type { PatientTag } from '@/domain/types';
 import { nowIso } from './id';
 import { recordAudit } from './audit';
 import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission } from './repository';
+import { MEMBERSHIP_TAG_NAME } from './membershipTagService';
 
 /** 标签可选颜色；与患者列表徽标保持一致的低饱和色板。 */
 export const PATIENT_TAG_COLORS = ['#12b3b3', '#3f8cff', '#f0a020', '#e5484d', '#8b5cf6', '#5bbf6a', '#7a8b99', '#d96a9a'];
@@ -30,10 +31,16 @@ export async function savePatientTag(input: PatientTagInput, actorId: string): P
     if (duplicated) throw new BusinessError('TAG_DUPLICATED', `已存在标签「${name}」，请直接编辑该标签。`);
     const before = input.id ? await db.patientTags.get(input.id) : undefined;
     if (input.id && !before) throw new BusinessError('TAG_NOT_FOUND', '标签不存在，可能已被删除。');
+    if (before?.name === MEMBERSHIP_TAG_NAME && name !== MEMBERSHIP_TAG_NAME) {
+      throw new BusinessError('MEMBERSHIP_TAG_RESERVED', '“会员”是系统动态标签，不能改名；仅可调整颜色和说明。');
+    }
+    if (!before && name === MEMBERSHIP_TAG_NAME && await db.patientTags.filter((item) => item.name === name).first()) {
+      throw new BusinessError('TAG_DUPLICATED', `已存在标签「${name}」，请直接编辑该标签。`);
+    }
 
     const timestamp = nowIso();
     const saved: PatientTag = before
-      ? { ...before, name, color: input.color, note: input.note?.trim() || undefined, active: input.active, updatedAt: timestamp, syncVersion: before.syncVersion + 1 }
+      ? { ...before, name, color: input.color, note: input.note?.trim() || undefined, active: before.name === MEMBERSHIP_TAG_NAME ? true : input.active, updatedAt: timestamp, syncVersion: before.syncVersion + 1 }
       : { ...baseFields(), name, color: input.color, note: input.note?.trim() || undefined, active: input.active, sortOrder: await db.patientTags.count() };
     await db.patientTags.put(saved);
     await queueUpsert('PatientTag', saved);
@@ -104,6 +111,9 @@ export async function deletePatientTag(id: string, actorId: string): Promise<voi
   await db.transaction('rw', [db.patientTags, db.patients, db.outbox, db.auditEvents], async () => {
     const before = await db.patientTags.get(id);
     if (!before) throw new BusinessError('TAG_NOT_FOUND', '标签不存在，可能已被删除。');
+    if (before.name === MEMBERSHIP_TAG_NAME) {
+      throw new BusinessError('MEMBERSHIP_TAG_RESERVED', '“会员”是系统动态标签，不能删除；没有有效会员卡时会自动从患者身上移除。');
+    }
     const used = await db.patients.filter((patient) => patient.tags.includes(before.name)).count();
     if (used > 0) throw new BusinessError('TAG_IN_USE', `还有 ${used} 位患者使用该标签，请先在患者档案中移除后再删除。`);
     await db.patientTags.delete(id);

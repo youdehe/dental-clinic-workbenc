@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { patientEffectiveTags } from '@/services/membershipTagService';
 import { BarChart3, Database, Info, TrendingUp } from 'lucide-react';
 import { CLINIC_ID, db } from '@/data/db';
 import { ROLE_LABELS } from '@/domain/labels';
@@ -383,7 +384,8 @@ export function AnalyticsPage() {
     .filter((item) => item.value > 0);
   const tagCount = new Map<string, number>();
   for (const patient of activePatients) {
-    for (const tag of patient.tags ?? []) tagCount.set(tag, (tagCount.get(tag) ?? 0) + 1);
+    const cards = memberships.filter((card) => card.patientId === patient.id);
+    for (const tag of patientEffectiveTags(patient, cards)) tagCount.set(tag, (tagCount.get(tag) ?? 0) + 1);
   }
   const tagDistribution = [...tagCount.entries()]
     .sort((a, b) => b[1] - a[1])

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FinanceTransaction, Receivable } from '@/domain/types';
-import { buildFinancialLinkIndex, getEncounterFinancialSummary } from './clinicalFinancialLinkService';
+import { buildFinancialLinkIndex, getEncounterFinancialSummary, preferredCheckoutBillId } from './clinicalFinancialLinkService';
 
 function bill(id: string, patch: Partial<Receivable> = {}): Receivable {
   return {
@@ -25,6 +25,19 @@ describe('clinicalFinancialLinkService', () => {
     expect(index.byEncounter.get('e1')).toMatchObject({
       totalFen: 18_000, receivedFen: 13_000, outstandingFen: 5_000, paid: false,
     });
+  });
+
+  it('收费入口优先选择最近一张仍有欠费的有效账单，已结清则不再重复划价', () => {
+    const index = buildFinancialLinkIndex([
+      bill('paid-latest', { totalFen: 8_000, receivedFen: 8_000, status: 'PAID' }),
+      bill('partial-old', { totalFen: 10_000, receivedFen: 3_000, status: 'PARTIAL' }),
+    ]);
+    const summary = index.byEncounter.get('e1');
+    expect(preferredCheckoutBillId(summary, index.billById)).toBe('partial-old');
+    expect(preferredCheckoutBillId(buildFinancialLinkIndex([
+      bill('paid', { totalFen: 8_000, receivedFen: 8_000, status: 'PAID' }),
+    ]).byEncounter.get('e1'), index.billById)).toBeUndefined();
+    expect(preferredCheckoutBillId(undefined)).toBeUndefined();
   });
 
   it('作废、删除和取消就诊的账单不进入患者欠费', () => {

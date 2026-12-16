@@ -23,7 +23,8 @@ import { DateTimePicker } from '@/components/DateTimePicker';
 import { exportPatientsCsv } from '@/services/exportService';
 import { addPatientsToTagGroup, archivePatient, getRecentPatientIds, rememberRecentPatient, removeRecentPatient } from '@/services/patientService';
 import { getNextAppointment } from '@/services/appointmentStatusService';
-import { buildFinancialLinkIndex } from '@/services/clinicalFinancialLinkService';
+import { patientEffectiveTags } from '@/services/membershipTagService';
+import { buildFinancialLinkIndex, preferredCheckoutBillId } from '@/services/clinicalFinancialLinkService';
 import { useSession } from '@/services/session';
 import type { Encounter, Patient } from '@/domain/types';
 
@@ -93,6 +94,7 @@ export function PatientsPage() {
     .map((id) => patients.find((patient) => patient.id === id))
     .filter((patient): patient is Patient => !!patient), [recentIds, patients]);
   const encounters = useLiveQuery(() => db.encounters.toArray(), [], []) ?? [];
+  const memberships = useLiveQuery(() => db.memberships.toArray(), [], []) ?? [];
   const users = useLiveQuery(() => db.users.toArray(), [], []) ?? [];
   const creatorAudits = useLiveQuery(() => db.auditEvents
     .filter((event) => event.action === 'CREATE' && event.entityType === 'Patient')
@@ -121,6 +123,19 @@ export function PatientsPage() {
     return lastVisit;
   }, [encounters]);
   const today = todayLocal();
+  const membershipsByPatient = useMemo(() => {
+    const map = new Map<string, typeof memberships>();
+    memberships.forEach((card) => {
+      const list = map.get(card.patientId) ?? [];
+      list.push(card);
+      map.set(card.patientId, list);
+    });
+    return map;
+  }, [memberships]);
+  const effectiveTagsByPatient = useMemo(() => new Map(patients.map((patient) => [
+    patient.id,
+    patientEffectiveTags(patient, membershipsByPatient.get(patient.id), today),
+  ])), [patients, membershipsByPatient, today]);
   const nextAppointmentAtByPatient = useMemo(() => {
     const nextAppointment = new Map<string, string>();
     patients.forEach((patient) => {
@@ -265,8 +280,8 @@ export function PatientsPage() {
   const availableTagGroups = useMemo(() => [...new Set([
     ...REFERENCE_TAG_GROUPS,
     ...customGroups,
-    ...patients.flatMap((patient) => patient.tags),
-  ])].filter((tag) => tag && tag !== '演示数据').slice(0, 80), [patients, customGroups]);
+    ...[...effectiveTagsByPatient.values()].flat(),
+  ])].filter((tag) => tag && tag !== '演示数据').slice(0, 80), [effectiveTagsByPatient, customGroups]);
 
   const groupCounts: Record<string, number> = {
     all: patients.length,
@@ -277,7 +292,7 @@ export function PatientsPage() {
     demo: patients.filter((patient) => patient.tags.includes('演示数据')).length,
   };
   availableTagGroups.forEach((tag) => {
-    groupCounts[`tag:${tag}`] = patients.filter((patient) => patient.tags.includes(tag)).length;
+    groupCounts[`tag:${tag}`] = patients.filter((patient) => effectiveTagsByPatient.get(patient.id)?.includes(tag)).length;
   });
 
   const filtered = useMemo(() => {
@@ -294,7 +309,7 @@ export function PatientsPage() {
       if (group === 'follow' && !followPatientIds.has(patient.id)) return false;
       if (group === 'attention' && !patient.allergies && !patient.medicalHistory) return false;
       if (group === 'demo' && !patient.tags.includes('演示数据')) return false;
-      if (group.startsWith('tag:') && !patient.tags.includes(group.slice(4))) return false;
+      if (group.startsWith('tag:') && !effectiveTagsByPatient.get(patient.id)?.includes(group.slice(4))) return false;
       if (gender !== 'ALL' && patient.gender !== gender) return false;
       if (createdRange === 'TODAY' && dateKeyLocal(patient.createdAt) !== today) return false;
       if (from && new Date(patient.createdAt).getTime() < from.getTime()) return false;
@@ -313,7 +328,7 @@ export function PatientsPage() {
       const lastVisitB = lastVisitAtByPatient.get(b.id) ?? b.lastVisitAt;
       return (lastVisitB ?? b.createdAt).localeCompare(lastVisitA ?? a.createdAt);
     });
-  }, [patients, keyword, gender, createdRange, createdFrom, createdTo, group, arrearsOnly, recentIds, today, todayPatientIds, followPatientIds, financialIndex, lastVisitAtByPatient]);
+  }, [patients, keyword, gender, createdRange, createdFrom, createdTo, group, arrearsOnly, recentIds, today, todayPatientIds, followPatientIds, financialIndex, lastVisitAtByPatient, effectiveTagsByPatient]);
   const groupLabel = group === 'recent' ? '最近查看' : group === 'all' ? '全部患者' : group.startsWith('tag:') ? group.slice(4) : ({ today: '今日预约', follow: '待复诊 / 随访', attention: '健康提示', demo: '演示数据' } as Record<string, string>)[group] ?? '患者分组';
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -413,6 +428,15 @@ export function PatientsPage() {
       }
       toast('该患者还没有就诊记录，请先挂号或新建预约后再处置。', 'info');
       return;
+    }
+    if (mode === 'CHARGE') {
+      const summary = financialIndex.byEncounter.get(encounter.id);
+      const billId = preferredCheckoutBillId(summary, financialIndex.billById);
+      if (billId) { setCheckoutBillId(billId); return; }
+      if (summary?.hasReceivable) {
+        toast('本次就诊的应收单已结清；如需补充处置，请点“处置”追加项目。', 'info');
+        return;
+      }
     }
     setPricingPatient({ patient, encounter, mode });
   };
@@ -689,7 +713,7 @@ export function PatientsPage() {
                         ...(allergyWarning ? [{ key: 'allergy', ...allergyWarning }] : []),
                         ...(nextAppointmentAt ? [{ key: 'appointment', label: '预约', title: `下次预约 ${formatDate(nextAppointmentAt, true)}`, tone: 'appointment' }] : []),
                         ...(patient.tags.includes('演示数据') ? [{ key: 'demo', label: '演示', title: '演示数据', tone: 'demo' }] : []),
-                        ...patient.tags.filter((tag) => tag !== '演示数据').map((tag) => ({ key: `tag-${tag}`, label: tag, title: tag, tone: 'group' })),
+                        ...(effectiveTagsByPatient.get(patient.id) ?? []).filter((tag) => tag !== '演示数据').map((tag) => ({ key: `tag-${tag}`, label: tag, title: tag === '会员' ? '系统标签：当前有效会员卡；到期或取消后自动移除' : tag, tone: 'group' })),
                       ];
                       const visibleNameTags = nameTags.slice(0, 2);
                       const hiddenNameTags = nameTags.slice(2);

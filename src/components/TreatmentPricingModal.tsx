@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Check, ChevronDown, ChevronRight, Info, Trash2, X } from 'lucide-react';
 import { db } from '@/data/db';
-import type { ChargeItemKind, ChargePackage, Encounter, Patient, TreatmentItem } from '@/domain/types';
+import type { ChargeItemKind, ChargePackage, Encounter, Patient, TreatmentDraft, TreatmentItem } from '@/domain/types';
 import { calculateDiscounts, chargeDisplayGroup, mergeLoadedPurchaseCost, PricingSelectionError, resolvePricingSelection, summarizeChargeDisplayGroups, type PricingOption } from '@/domain/chargePricing';
 import { allocateInventoryCost, createInventoryCostPool, resolveInventoryPurchasePrice } from '@/services/inventoryService';
 import { VISIT_TYPE_LABELS } from '@/domain/labels';
@@ -116,6 +116,7 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
   const chargeIdempotencyKeyRef = useRef<string | null>(null);
   const [submitError, setSubmitError] = useState('');
   const [picker, setPicker] = useState<{ key: string; x: number; y: number } | null>(null);
+  const hydratedDraftRef = useRef<string | null>(null);
   const [membership, setMembership] = useState<Membership>();
   const [memberSettings, setMemberSettings] = useState<MemberSettings>();
   const [useMemberDiscount, setUseMemberDiscount] = useState(true);
@@ -328,6 +329,59 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
     )),
   })).filter((group) => group.rows.length > 0);
 
+  // 先保存处置再点收费时，用已保存的处置草稿回填明细，避免重开空表。
+  useEffect(() => {
+    if (!open || !encounter?.id) { hydratedDraftRef.current = null; return; }
+    const draft = encounter.treatmentDraft;
+    if (!draft?.items?.length) return;
+    const draftToken = `${encounter.id}:${draft.savedAt}`;
+    if (hydratedDraftRef.current === draftToken) return;
+    if (!catalogItems.length) return;
+    hydratedDraftRef.current = draftToken;
+    const lines: LineItem[] = draft.items.map((item, index) => {
+      const base = item.catalogItemId ? itemById.get(item.catalogItemId) : undefined;
+      const line: LineItem = {
+        key: `${item.catalogItemId ?? item.code}-${Date.now()}-${index}`,
+        catalogItemId: item.catalogItemId,
+        code: item.code,
+        name: item.name,
+        price: (item.unitPriceFen ?? 0) / 100,
+        unit: item.unit,
+        tooth: item.tooth ?? '',
+        region: item.region ?? '',
+        quantity: item.quantity > 0 ? item.quantity : 1,
+        discount: typeof item.discount === 'number' ? item.discount : 100,
+        nurseId: item.nurseId || defaultNurseId,
+        dentistId: item.dentistId || defaultDentistId,
+        optionIds: Array.isArray(item.optionIds) ? [...item.optionIds] : [],
+        unitPriceFen: item.unitPriceFen ?? 0,
+        resolvedName: item.resolvedName,
+        resolvedCode: item.resolvedCode,
+        pricingRole: item.pricingRole,
+        optionSourceRows: item.optionSourceRows,
+        optionName: item.optionName,
+        purchasePriceLoading: base?.kind === 'CONSUMABLE' && !!base.inventoryItemId,
+      };
+      return refreshLinePricing(line);
+    });
+    setItems(lines);
+    setWholeDiscount(typeof draft.wholeDiscount === 'number' ? draft.wholeDiscount : 100);
+    if (draft.note) { noteRef.current = draft.note; setNote(draft.note); }
+    for (const line of lines) {
+      const base = itemById.get(line.catalogItemId ?? '');
+      if (base?.kind === 'CONSUMABLE' && base.inventoryItemId) {
+        void loadPurchasePrice(line, base.inventoryItemId).then((loaded) => {
+          setItems((before) => before.map((entry) => {
+            if (entry.key !== line.key) return entry;
+            const entryBase = itemById.get(entry.catalogItemId ?? '');
+            const manual = entryBase?.consumablePricingMode === 'MANUAL' || !!manualDraftsRef.current[entry.key]?.enabled;
+            return mergeLoadedPurchaseCost(entry, line.quantity, loaded, manual);
+          }));
+        });
+      }
+    }
+  }, [open, encounter?.id, encounter?.treatmentDraft, catalogItems.length]);
+
   useEffect(() => {
     if (!picker) return;
     const closeOnOutside = (event: MouseEvent) => {
@@ -473,6 +527,39 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
 
   const summaryText = (lines: LineItem[] = itemsRef.current) => lines.map((item) => `${item.name}×${item.quantity}`).join('；');
 
+  const buildTreatmentDraft = (
+    lines: LineItem[],
+    drafts: typeof manualDraftsRef.current,
+    wholeDiscountPercent: number,
+    noteText: string,
+  ): TreatmentDraft => ({
+    items: lines.map((line) => {
+      const { unitPriceFen } = effectiveLinePricing(line, drafts);
+      return {
+        catalogItemId: line.catalogItemId,
+        code: line.resolvedCode ?? line.code,
+        name: line.name,
+        unit: line.unit,
+        tooth: line.tooth,
+        region: line.region,
+        quantity: line.quantity,
+        discount: line.discount,
+        nurseId: line.nurseId,
+        dentistId: line.dentistId,
+        optionIds: [...line.optionIds],
+        unitPriceFen: unitPriceFen ?? line.unitPriceFen,
+        resolvedName: line.resolvedName,
+        resolvedCode: line.resolvedCode,
+        pricingRole: line.pricingRole,
+        optionSourceRows: line.optionSourceRows,
+        optionName: line.optionName,
+      };
+    }),
+    wholeDiscount: wholeDiscountPercent,
+    note: noteText.trim() || undefined,
+    savedAt: new Date().toISOString(),
+  });
+
   /** 提交前按全单顺序共享FEFO余量，避免同物资多行或快速重复点击造成陈旧单价。 */
   const reconcileSharedInventoryCosts = async (): Promise<'ready' | 'changed' | 'unavailable'> => {
     const pools = new Map<string, Awaited<ReturnType<typeof createInventoryCostPool>>>();
@@ -584,7 +671,14 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
       const treatment = encounter.treatment?.includes(summary)
         ? encounter.treatment
         : [encounter.treatment?.trim(), summary].filter(Boolean).join('\n');
-      await saveEncounter({ ...encounter, visitType, treatment }, currentUser.id);
+      const savedEncounter = await saveEncounter({
+        ...encounter,
+        visitType,
+        treatment,
+        ...(charge ? {} : {
+          treatmentDraft: buildTreatmentDraft(submissionItems, submissionManualDrafts, submissionWholeDiscount, submissionNote),
+        }),
+      }, currentUser.id);
       if (pricingEditRevisionRef.current !== startRevision) {
         setSubmitError('提交过程中划价内容已变化，本次未完成保存或收费；请核对最新内容后重新提交。');
         return;
@@ -633,6 +727,13 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
             };
           }),
         }, currentUser.id);
+        if (encounter.treatmentDraft) {
+          try {
+            await saveEncounter({ ...savedEncounter, treatmentDraft: null }, currentUser.id);
+          } catch {
+            // 应收单已生成；草稿清理失败不阻断进入收款页。
+          }
+        }
         toast(result.appended ? '已追加到当前应收单，请选择项目收款' : '划价完成，请选择要收款的项目');
         onClose();
         onCharged(result.bill.id);
@@ -882,10 +983,11 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
               </table>
             </div>
 
-            <div className="txp-coupons">
-              <button type="button" className="active">项目抵扣券</button>
-              <button type="button">现金券</button>
-              <button type="button">折扣券</button>
+            <div className="txp-coupons" aria-label="优惠券使用说明">
+              <button type="button" className="active" onClick={() => toast('项目折扣在上方“单顶折扣”和“整单折扣”中填写；生成应收单后可在收款页使用优惠券。', 'info')}>项目抵扣</button>
+              <button type="button" onClick={() => toast('现金券/代金券不在划价阶段核销。点击“划价并收费”生成应收单后，在收款页的“优惠券”下拉框选择；每批收款限一张。', 'info')}>现金券</button>
+              <button type="button" onClick={() => toast('折扣券需在应收单生成后的收款页选择，并由系统核对适用项目、门槛和折扣；划价阶段请使用项目或整单折扣。', 'info')}>折扣券</button>
+              <span className="txp-coupon-stage-hint">优惠券在“划价并收费”后的收款页选择与核销</span>
             </div>
 
             <div className="txp-kind-summary" aria-label="技耗分类应收汇总">
@@ -916,8 +1018,8 @@ export function TreatmentPricingModal({ open, patient, encounter, mode = 'TREAT'
           {submitError && <span className="txp-submit-error" role="alert">{submitError}</span>}
           <div className="txp-foot-actions">
             <button type="button" className="txp-btn" onClick={onClose}>取消</button>
-            {mode === 'TREAT' && <button type="button" className="txp-btn txp-btn-ghost" disabled={saving} onClick={() => submit(false)}><Check size={13} />保存</button>}
-            {mode === 'CHARGE' && <button type="button" className="txp-btn txp-btn-primary" disabled={saving} onClick={() => submit(true)}>划价并收费</button>}
+            {mode === 'TREAT' && <button type="button" className="txp-btn txp-btn-ghost" disabled={saving} title="只保存处置内容，不生成应收单；如需收费请关闭后点击“收费”" onClick={() => submit(false)}><Check size={13} />保存处置（不生成账单）</button>}
+            {mode === 'CHARGE' && <button type="button" className="txp-btn txp-btn-primary" disabled={saving} title="先生成或追加应收单，再进入收款页选择优惠券和支付方式" onClick={() => submit(true)}>生成应收并去收款</button>}
           </div>
         </footer>
       </div>
