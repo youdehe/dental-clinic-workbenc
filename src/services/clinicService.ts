@@ -11,6 +11,8 @@ import { baseFields, BusinessError, queueUpsert, requireActor, requirePermission
 export interface ClinicProfileInput {
   name: string;
   shortName?: string;
+  /** 传 undefined 表示不修改；传空字符串表示移除 Logo。 */
+  logoDataUrl?: string;
   phone?: string;
   region?: string;
   address?: string;
@@ -44,6 +46,18 @@ export async function saveClinicProfile(input: ClinicProfileInput, actorId: stri
   }
   if (businessHours && businessHours.length > 100) throw new BusinessError('CLINIC_HOURS_LONG', '营业时间不能超过 100 个字符。');
   if (address && address.length > 180) throw new BusinessError('CLINIC_ADDRESS_LONG', '详细地址不能超过 180 个字符。');
+  // Logo 只接受本地上传后生成的 PNG/JPEG data URL，并限制体积，避免把超大图片塞进本地数据库。
+  let logoDataUrl: string | undefined;
+  if (input.logoDataUrl !== undefined) {
+    const logo = input.logoDataUrl.trim();
+    if (logo) {
+      if (!/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=\s]+$/.test(logo)) {
+        throw new BusinessError('CLINIC_LOGO_INVALID', 'Logo 格式无效，请重新上传 PNG 或 JPG 图片。');
+      }
+      if (logo.length > 300_000) throw new BusinessError('CLINIC_LOGO_TOO_LARGE', 'Logo 过大，请上传小于 2 MB 的图片，系统会自动压缩。');
+      logoDataUrl = logo;
+    }
+  }
   if (input.chairCount !== undefined && (!Number.isInteger(input.chairCount) || input.chairCount < 1 || input.chairCount > 100)) {
     throw new BusinessError('CLINIC_CHAIR_COUNT_INVALID', '牙椅数量需为 1–100 的整数。');
   }
@@ -60,6 +74,8 @@ export async function saveClinicProfile(input: ClinicProfileInput, actorId: stri
       address,
       businessHours,
       chairCount: input.chairCount,
+      // 未传 logoDataUrl（undefined）时保留原值；传空串则移除。
+      logoDataUrl: input.logoDataUrl === undefined ? clinic.logoDataUrl : logoDataUrl,
       updatedAt: nowIso(),
       syncVersion: clinic.syncVersion + 1,
     };
@@ -74,12 +90,12 @@ export async function saveClinicProfile(input: ClinicProfileInput, actorId: stri
       before: {
         name: clinic.name, shortName: clinic.shortName, phone: clinic.phone,
         region: clinic.region, address: clinic.address, businessHours: clinic.businessHours,
-        chairCount: clinic.chairCount,
+        chairCount: clinic.chairCount, hasLogo: !!clinic.logoDataUrl,
       },
       after: {
         name: updated.name, shortName: updated.shortName, phone: updated.phone,
         region: updated.region, address: updated.address, businessHours: updated.businessHours,
-        chairCount: updated.chairCount,
+        chairCount: updated.chairCount, hasLogo: !!updated.logoDataUrl,
       },
     });
     return updated;

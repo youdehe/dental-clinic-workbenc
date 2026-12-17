@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, protocol, shell, ipcMain, session } = require('electron');
+const { app, BrowserWindow, Menu, dialog, protocol, shell, ipcMain, session, nativeImage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
@@ -547,6 +547,65 @@ function registerDesktopIpc() {
     }
   });
 
+  // 微信内嵌页面的下载统一落到工作台数据目录，并回传实际保存路径给界面提示。
+  const wechatInboxDir = path.join(USER_DATA_DIR, 'wechat-inbox');
+  session.fromPartition('persist:wechat-transfer').on('will-download', (_event, item) => {
+    try {
+      fs.mkdirSync(wechatInboxDir, { recursive: true });
+      const safeName = String(item.getFilename() || 'wechat-image').replace(/[\\/:*?"<>|\r\n]/g, '_');
+      const target = path.join(wechatInboxDir, `${Date.now()}-${safeName}`);
+      item.setSavePath(target);
+      item.once('done', (_doneEvent, state) => {
+        if (state !== 'completed') return;
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        try {
+          const stats = fs.statSync(target);
+          if (stats.size > 30 * 1024 * 1024) {
+            mainWindow.webContents.send('wechat:downloaded', { filePath: target, fileName: safeName });
+            return;
+          }
+          const extension = path.extname(target).toLowerCase();
+          const mime = extension === '.png' ? 'image/png'
+            : extension === '.webp' ? 'image/webp'
+              : extension === '.gif' ? 'image/gif'
+                : extension === '.bmp' ? 'image/bmp' : 'image/jpeg';
+          const dataUrl = `data:${mime};base64,${fs.readFileSync(target).toString('base64')}`;
+          // 直接把图片内容随事件带回界面，省掉一次 IPC 往返，避免待选照片漏收。
+          mainWindow.webContents.send('wechat:downloaded', { filePath: target, fileName: safeName, dataUrl, size: stats.size });
+        } catch {
+          mainWindow.webContents.send('wechat:downloaded', { filePath: target, fileName: safeName });
+        }
+      });
+    } catch {
+      /* 设置保存路径失败时保持系统默认下载行为。 */
+    }
+  });
+
+  ipcMain.handle('wechat:reveal', async (_event, filePath) => {
+    const target = String(filePath || '');
+    if (target) shell.showItemInFolder(target);
+    else await shell.openPath(wechatInboxDir);
+    return { ok: true };
+  });
+
+  ipcMain.handle('wechat:read-file', async (_event, filePath) => {
+    try {
+      const target = String(filePath || '');
+      const stats = fs.statSync(target);
+      if (!stats.isFile()) return { ok: false, error: 'not-a-file' };
+      if (stats.size > 30 * 1024 * 1024) return { ok: false, error: 'too-large' };
+      const extension = path.extname(target).toLowerCase();
+      const mime = extension === '.png' ? 'image/png'
+        : extension === '.webp' ? 'image/webp'
+          : extension === '.gif' ? 'image/gif'
+            : extension === '.bmp' ? 'image/bmp' : 'image/jpeg';
+      const buffer = fs.readFileSync(target);
+      return { ok: true, dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, size: buffer.length };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
+  });
+
   ipcMain.handle('integration:pick-directory', async () => {
     const result = await dialog.showOpenDialog(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
       title: '选择第三方资料目录',
@@ -586,6 +645,24 @@ function registerDesktopIpc() {
       return { ok: false, error: error instanceof Error ? error.message : '读取本地文件失败。' };
     } finally {
       if (handle) await handle.close().catch(() => undefined);
+    }
+  });
+
+  ipcMain.handle('integration:image-thumbnail', async (_event, root, relativePath) => {
+    try {
+      const filePath = resolveIntegrationFile(root, relativePath);
+      const info = await fs.promises.stat(filePath);
+      if (!info.isFile() || info.size > 30 * 1024 * 1024) return { ok: false, error: '图片不可用或超过 30 MB。' };
+      const image = nativeImage.createFromPath(filePath);
+      if (image.isEmpty()) return { ok: false, error: '无法生成预览。' };
+      const size = image.getSize();
+      const scale = Math.min(1, 160 / Math.max(size.width, size.height));
+      const thumbnail = scale < 1
+        ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good' })
+        : image;
+      return { ok: true, dataUrl: thumbnail.toJPEG(72) ? `data:image/jpeg;base64,${thumbnail.toJPEG(72).toString('base64')}` : '' };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '生成图片预览失败。' };
     }
   });
 
@@ -859,7 +936,9 @@ const APP_CSP = [
   "font-src 'self' clinic: data:",
   "connect-src 'self' clinic: data: blob:",
   "worker-src 'self' blob:",
-  "child-src 'self' blob:",
+  // 影像对接把微信网页版内嵌在弹窗中，仅放行 https 子框架（will-attach-webview 另做校验）。
+  "child-src 'self' blob: https:",
+  "frame-src https:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
@@ -919,6 +998,8 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      // 影像对接需要在弹窗里内嵌微信网页版文件传输助手（只允许 https 页面）。
+      webviewTag: true,
     },
   });
 
@@ -928,6 +1009,18 @@ function createWindow() {
   });
 
   const contents = mainWindow.webContents;
+
+  // 内嵌的微信页面只允许 https，且不允许携带 preload / Node 能力，避免扩大攻击面。
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    if (!/^https:\/\//i.test(String(params.src || ''))) {
+      event.preventDefault();
+      return;
+    }
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+  });
 
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);

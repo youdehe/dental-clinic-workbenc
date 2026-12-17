@@ -14,6 +14,7 @@ import { MEMBERSHIP_TAG_NAME } from '@/services/membershipTagService';
 import { suggestChartNo } from '@/services/patientChartNoService';
 import { useToast, Button, Modal, Notice } from './ui';
 import { DateTimePicker } from './DateTimePicker';
+import { WechatPickButton } from './WechatPickButton';
 
 type SaveAction = 'save' | 'enter' | 'appointment' | 'registration';
 type PhoneRelation = '本人' | '家属' | '父母' | '子女' | '其他';
@@ -336,6 +337,7 @@ export function PatientFormModal({
               <div className="patient-avatar-actions">
                 <Button size="sm" variant="secondary" disabled={avatarBusy} onClick={() => cameraRef.current?.click()}>拍照</Button>
                 <Button size="sm" variant="secondary" disabled={avatarBusy} onClick={() => uploadRef.current?.click()}>上传</Button>
+                <WechatPickButton disabled={avatarBusy} label="微信选图" title="从微信文件传输助手选择患者头像照片" onPick={(picked) => { if (picked[0]) void processAvatar(picked[0]); }} />
               </div>
               {form.avatar && <button type="button" className="patient-avatar-remove" onClick={() => update('avatar', undefined)} aria-label="移除头像" title="移除头像"><X size={13} /></button>}
               <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => void processAvatar(event.target.files?.[0])} />

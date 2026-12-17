@@ -6,7 +6,10 @@ import {
 } from 'lucide-react';
 import { CLINIC_ID, db } from '@/data/db';
 import type { ConsentCategory, ConsentTemplate } from '@/domain/types';
-import { CONSENT_CATEGORIES, saveConsentTemplate } from '@/services/recordSettingsService';
+import {
+  batchUpdateConsentStatus, CONSENT_CATEGORIES, saveConsentTemplate, setConsentCategoryDefault,
+  type ConsentBatchStatusAction,
+} from '@/services/recordSettingsService';
 import { useSession } from '@/services/session';
 import { Button, ConfirmDialog, EmptyState, Field, Modal, Notice, useToast } from '@/components/ui';
 import { ConsentTemplateImportModal } from './ConsentTemplateImportModal';
@@ -30,7 +33,13 @@ export function ConsentTemplatePanel() {
   const [creating, setCreating] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [reviewing, setReviewing] = useState<ConsentTemplate | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchAction, setBatchAction] = useState<ConsentBatchStatusAction | null>(null);
+  const [batchAcknowledged, setBatchAcknowledged] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // 筛选变化后清空选择，避免把已隐藏的模板混入下一次批量操作。
+  useEffect(() => { setSelectedIds(new Set()); }, [category, status, keyword]);
 
   const counts = useMemo(() => ({
     total: items.length,
@@ -58,6 +67,9 @@ export function ConsentTemplatePanel() {
     ?? filtered[0]
     ?? (!filtersActive ? items.find((item) => item.id === selectedId) ?? items[0] : undefined);
   const clinicName = clinic?.shortName || clinic?.name || '本门诊';
+  const selectedItems = items.filter((item) => selectedIds.has(item.id));
+  const selectedHasDraft = selectedItems.some((item) => item.reviewStatus === 'DRAFT');
+  const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id));
   const categoryCounts = useMemo(() => new Map(CONSENT_CATEGORIES.map((name) => [name, items.filter((item) => item.category === name).length])), [items]);
 
   const toggle = async (item: ConsentTemplate) => {
@@ -83,9 +95,46 @@ export function ConsentTemplatePanel() {
   const setDefault = async (item: ConsentTemplate) => {
     if (!currentUser) return;
     try {
-      await saveConsentTemplate({ ...item, categoryDefault: !item.categoryDefault }, currentUser.id);
-      toast(item.categoryDefault ? '已取消分类默认' : '已设为该分类的默认同意书');
+      await setConsentCategoryDefault(item.id, !item.categoryDefault, currentUser.id);
+      toast(item.categoryDefault
+        ? '已取消分类默认'
+        : `已设为「${item.category}」默认同意书，该分类其他模板的默认标记已自动取消`);
     } catch (error) { toast(error instanceof Error ? error.message : '设置失败', 'error'); }
+  };
+
+  const toggleSelection = (id: string) => {
+    setSelectedIds((before) => {
+      const next = new Set(before);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllFiltered = () => {
+    setSelectedIds((before) => {
+      const next = new Set(before);
+      if (allFilteredSelected) filtered.forEach((item) => next.delete(item.id));
+      else filtered.forEach((item) => next.add(item.id));
+      return next;
+    });
+  };
+
+  const openBatch = (action: ConsentBatchStatusAction) => {
+    setBatchAcknowledged(false);
+    setBatchAction(action);
+  };
+
+  const executeBatch = async () => {
+    if (!currentUser || !batchAction || !selectedItems.length) return;
+    if (batchAction === 'REVIEW_ENABLE' && !batchAcknowledged) return;
+    setSaving(true);
+    try {
+      const result = await batchUpdateConsentStatus(selectedItems.map((item) => item.id), batchAction, currentUser.id);
+      toast(`已完成 ${result.changed} 份同意书的${batchAction === 'REVIEW_ENABLE' ? '复核并启用' : batchAction === 'ENABLE' ? '启用' : '停用'}，并逐份记录审计日志`);
+      setBatchAction(null);
+      setSelectedIds(new Set());
+    } catch (error) { toast(error instanceof Error ? error.message : '批量操作失败', 'error'); }
+    finally { setSaving(false); }
   };
 
   const selectCategory = (value: 'all' | ConsentCategory) => {
@@ -126,20 +175,34 @@ export function ConsentTemplatePanel() {
             <option value="all">全部状态</option><option value="draft">待复核</option><option value="reviewed">已复核</option><option value="active">已启用</option>
           </select>
         </div>
-        <div className="consent-library-heading"><span>{category === 'all' ? '全部项目' : category}</span><em>{filtered.length} 份</em></div>
+        <div className="consent-library-heading">
+          {isAdmin ? <label><input type="checkbox" checked={allFilteredSelected} onChange={toggleAllFiltered} disabled={!filtered.length} />{category === 'all' ? '全部项目' : category}</label> : <span>{category === 'all' ? '全部项目' : category}</span>}
+          <em>{filtered.length} 份</em>
+        </div>
+        {selectedItems.length > 0 && <div className="consent-batch-bar">
+          <div><strong>已选 {selectedItems.length} 份</strong><button onClick={() => setSelectedIds(new Set())}>清空</button></div>
+          <div>
+            <Button size="sm" variant="primary" disabled={!isAdmin} onClick={() => openBatch('REVIEW_ENABLE')}>复核并启用</Button>
+            <Button size="sm" variant="secondary" disabled={!isAdmin || selectedHasDraft} title={selectedHasDraft ? '包含待复核草稿，请使用“复核并启用”' : '仅启用已复核模板'} onClick={() => openBatch('ENABLE')}>启用</Button>
+            <Button size="sm" variant="ghost" disabled={!isAdmin} onClick={() => openBatch('DISABLE')}>停用</Button>
+          </div>
+        </div>}
         <div className="consent-library-list">
           {filtered.map((item) => {
             const active = selected?.id === item.id;
-            return <button key={item.id} className={`consent-template-item ${active ? 'active' : ''}`} onClick={() => { setSelectedId(item.id); setPreviewMode('formatted'); }}>
-              <span className={`consent-item-icon ${item.reviewStatus === 'DRAFT' ? 'draft' : ''}`}><FileText size={17} /></span>
-              <span className="consent-item-main">
-                <span className="consent-item-title">{item.name}{item.categoryDefault && <Star size={11} fill="currentColor" />}</span>
-                <span className="consent-item-meta">{item.category}<i />v{item.version}{item.sourcePages?.length ? <><i />P{item.sourcePages.join(',')}</> : null}</span>
-                <span className={`consent-item-status ${item.reviewStatus === 'DRAFT' ? 'draft' : 'reviewed'}`}>{item.reviewStatus === 'DRAFT' ? <CircleDot size={10} /> : <Check size={10} />}{item.reviewStatus === 'DRAFT' ? '待复核' : '已复核'}</span>
-              </span>
-              <span className={`consent-item-state ${item.active ? 'on' : ''}`}>{item.active ? '启用' : '停用'}</span>
-              <ChevronRight className="consent-item-chevron" size={14} />
-            </button>;
+            return <div key={item.id} className={`consent-template-item ${active ? 'active' : ''}`}>
+              {isAdmin && <label className="consent-item-check" title={`选择${item.name}`}><input type="checkbox" checked={selectedIds.has(item.id)} onChange={() => toggleSelection(item.id)} aria-label={`选择${item.name}`} /></label>}
+              <button type="button" className="consent-template-open" onClick={() => { setSelectedId(item.id); setPreviewMode('formatted'); }}>
+                <span className={`consent-item-icon ${item.reviewStatus === 'DRAFT' ? 'draft' : ''}`}><FileText size={17} /></span>
+                <span className="consent-item-main">
+                  <span className="consent-item-title">{item.name}{item.categoryDefault && <Star size={11} fill="currentColor" />}</span>
+                  <span className="consent-item-meta">{item.category}<i />v{item.version}{item.sourcePages?.length ? <><i />P{item.sourcePages.join(',')}</> : null}</span>
+                  <span className={`consent-item-status ${item.reviewStatus === 'DRAFT' ? 'draft' : 'reviewed'}`}>{item.reviewStatus === 'DRAFT' ? <CircleDot size={10} /> : <Check size={10} />}{item.reviewStatus === 'DRAFT' ? '待复核' : '已复核'}</span>
+                </span>
+                <span className={`consent-item-state ${item.active ? 'on' : ''}`}>{item.active ? '启用' : '停用'}</span>
+                <ChevronRight className="consent-item-chevron" size={14} />
+              </button>
+            </div>;
           })}
           {!filtered.length && <EmptyState compact title="没有匹配的模板" description="试试其他分类、关键词或状态。" />}
         </div>
@@ -182,6 +245,29 @@ export function ConsentTemplatePanel() {
 
     <ConsentModal open={creating || !!editing} consent={editing} clinicName={clinicName} onClose={() => { setCreating(false); setEditing(null); }} />
     <ConsentTemplateImportModal open={importOpen} onClose={() => setImportOpen(false)} existing={items} />
+    <Modal
+      open={!!batchAction}
+      onClose={() => { if (!saving) setBatchAction(null); }}
+      title={batchAction === 'REVIEW_ENABLE' ? '批量复核并启用' : batchAction === 'ENABLE' ? '批量启用同意书' : '批量停用同意书'}
+      description={`已选择 ${selectedItems.length} 份模板，本操作不会修改任何正文。`}
+      width={560}
+      footer={<>
+        <Button onClick={() => setBatchAction(null)} disabled={saving}>取消</Button>
+        <Button variant={batchAction === 'DISABLE' ? 'danger' : 'primary'} loading={saving}
+          disabled={batchAction === 'REVIEW_ENABLE' && !batchAcknowledged} onClick={() => void executeBatch()}>
+          {batchAction === 'REVIEW_ENABLE' ? '确认复核并启用' : batchAction === 'ENABLE' ? '确认启用' : '确认停用'}
+        </Button>
+      </>}
+    >
+      <div className="consent-batch-dialog">
+        <div className="consent-batch-names">{selectedItems.map((item) => <div key={item.id}><FileText size={13} /><span>{item.name}</span><em>{item.reviewStatus === 'DRAFT' ? '待复核' : '已复核'} · {item.active ? '启用' : '停用'}</em></div>)}</div>
+        {batchAction === 'REVIEW_ENABLE' ? <>
+          <Notice tone="orange">批量操作只确认门诊内部复核与启用状态，不代表法律审核，也不生成患者签名或时间戳存证。</Notice>
+          <label className="consent-batch-ack"><input type="checkbox" checked={batchAcknowledged} onChange={(event) => setBatchAcknowledged(event.target.checked)} />我已逐份对照原件或最新修订内容，核对正文、医学数字、费用、替代方案及签字栏，确认可启用。</label>
+        </> : batchAction === 'ENABLE' ? <Notice tone="blue">仅已复核模板可以批量启用；待复核草稿会被拦截。</Notice>
+          : <Notice tone="orange">停用后，这些模板不再作为可用同意书引用；历史病历和已签署文件不受影响。</Notice>}
+      </div>
+    </Modal>
     <ConfirmDialog open={!!reviewing} title="确认已完成同意书内部复核？" confirmText="确认复核并启用" loading={saving}
       onClose={() => { if (!saving) setReviewing(null); }} onConfirm={confirmReview}>
       <p>请对照原始文件逐项核对正文、医学数字、费用与免责条款、替代方案及签字栏。OCR 可能存在错字或漏行。</p>

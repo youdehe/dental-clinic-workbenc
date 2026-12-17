@@ -15,6 +15,7 @@ import {
 import { useSession } from '@/services/session';
 import { Button, Field, Modal, useToast } from '@/components/ui';
 import { DateTimePicker } from '@/components/DateTimePicker';
+import { WechatPickButton } from '@/components/WechatPickButton';
 
 const IMAGE_ACCEPT = 'image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.csv,.json';
 const ALL_KINDS = Object.keys(DISINFECTION_ATTACHMENT_LABELS) as DisinfectionAttachmentKind[];
@@ -45,7 +46,7 @@ export function PendingAttachmentPicker({ value, onChange, kinds = ['CYCLE_PRINT
     onChange(value.map((item) => item.localId === localId ? { ...item, ...patch } : item));
   };
 
-  const addFiles = (files: FileList | null) => {
+  const addFiles = (files: FileList | File[] | null) => {
     if (!files?.length) return;
     const accepted: PendingDisinfectionAttachment[] = [];
     for (const file of Array.from(files)) {
@@ -66,6 +67,7 @@ export function PendingAttachmentPicker({ value, onChange, kinds = ['CYCLE_PRINT
       </select>
       <Button size="sm" type="button" icon={<Camera size={14} />} onClick={() => cameraRef.current?.click()}>拍照</Button>
       <Button size="sm" type="button" variant="secondary" icon={<Paperclip size={14} />} onClick={() => galleryRef.current?.click()}>选择文件</Button>
+      <WechatPickButton onPick={(picked) => addFiles(picked)} />
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="native-file-input" aria-label="拍摄消毒凭证" onChange={(event) => addFiles(event.target.files)} />
       <input ref={galleryRef} type="file" multiple accept={IMAGE_ACCEPT} className="native-file-input" aria-label="选择消毒凭证文件" onChange={(event) => addFiles(event.target.files)} />
     </div>

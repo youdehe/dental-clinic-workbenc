@@ -4,6 +4,7 @@ import type {
   AuditEvent,
   ClinicalAsset,
   Encounter,
+  EncounterConsent,
   ExamVersion,
   FinanceTransaction,
   FollowUp,
@@ -150,6 +151,7 @@ export class ClinicDatabase extends Dexie {
   recordPhrases!: EntityTable<RecordPhrase, 'id'>;
   recordPhraseDirectories!: EntityTable<RecordPhraseDirectory, 'id'>;
   consentTemplates!: EntityTable<ConsentTemplate, 'id'>;
+  encounterConsents!: EntityTable<EncounterConsent, 'id'>;
   auditEvents!: EntityTable<AuditEvent, 'id'>;
   consultations!: EntityTable<Consultation, 'id'>;
   outbox!: EntityTable<SyncOutboxItem, 'id'>;
@@ -356,6 +358,10 @@ export class ClinicDatabase extends Dexie {
     this.version(34).stores({
       familyRelationTypes: 'id, name, active, sortOrder, [tenantId+clinicId]',
       familyRelations: 'id, patientId, relativePatientId, relationTypeId, updatedAt, [patientId+relativePatientId], [tenantId+clinicId]',
+    });
+    // v35：本次病历打印的知情同意书及签署照片关联；不改变模板库和患者主档案。
+    this.version(35).stores({
+      encounterConsents: 'id, patientId, encounterId, templateId, printedAt, [encounterId+printedAt], [tenantId+clinicId]',
     });
   }
 }

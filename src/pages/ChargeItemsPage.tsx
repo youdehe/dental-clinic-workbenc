@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  Check, CircleHelp, Download, GripVertical, Pencil, Plus, Sparkles, Trash2, Upload, X,
+  Check, ChevronDown, ChevronRight, CircleHelp, Download, Folder, GripVertical, Pencil, Plus, Search, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import { db, TENANT_ID, CLINIC_ID } from '@/data/db';
 import type { ChargeCategory, ChargeItemKind, ChargeMethod, ChargePackage, TreatmentItem } from '@/domain/types';
@@ -16,7 +16,7 @@ import {
   deleteTreatmentItem, reorderTreatmentItems, saveTreatmentItem, setTreatmentItemDiscount,
 } from '@/services/treatmentItemService';
 import { useSession } from '@/services/session';
-import { Button, ConfirmDialog, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
+import { Button, ConfirmDialog, EmptyState, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
 import { TechnicalPricesTab } from '@/components/TechnicalPricesTab';
 import { applySystemChargeKindSuggestions, saveChargeKind, saveChargeKinds } from '@/services/chargeKindService';
 import { CHARGE_KIND_LABELS, retainVisibleSelectedIds } from '@/domain/chargeKindRules';
@@ -760,6 +760,8 @@ function PackagesTab() {
   const [formOpen, setFormOpen] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [draftLines, setDraftLines] = useState<ChargePackage['lines']>([]);
+  const [keyword, setKeyword] = useState('');
+  const [expanded, setExpanded] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ChargePackage | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -768,6 +770,38 @@ function PackagesTab() {
   const activePackage = packages.find((item) => item.id === activeId) ?? packages[0];
   const itemById = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const categoryById = useMemo(() => new Map(categories.map((item) => [item.id, item])), [categories]);
+  const pickerGroups = useMemo(() => {
+    const value = keyword.trim().toLowerCase();
+    const matches = (item: TreatmentItem) => !value
+      || item.name.toLowerCase().includes(value) || item.code.toLowerCase().includes(value);
+    const knownIds = new Set(categories.map((cat) => cat.id));
+    const groups = categories.map((cat) => ({
+      key: cat.id,
+      name: cat.name,
+      items: selectableItems.filter((item) => item.category === cat.id && matches(item)),
+    }));
+    const uncategorized = selectableItems.filter((item) => (!item.category || !knownIds.has(item.category)) && matches(item));
+    if (uncategorized.length) groups.push({ key: '__uncategorized__', name: '未分类', items: uncategorized });
+    return groups.filter((group) => group.items.length > 0);
+  }, [categories, selectableItems, keyword]);
+  const draftTotal = draftLines.reduce((sum, line) => sum + (itemById.get(line.itemId)?.price ?? 0) * line.quantity, 0);
+
+  function toggleGroup(key: string): void {
+    setExpanded((before) => before.includes(key) ? before.filter((item) => item !== key) : [...before, key]);
+  }
+
+  function addLine(item: TreatmentItem): void {
+    if (draftLines.some((line) => line.itemId === item.id)) {
+      toast('该项目已在组合中，可在右侧调整数量', 'info');
+      return;
+    }
+    setDraftLines((before) => [...before, { itemId: item.id, quantity: 1 }]);
+  }
+
+  function resetPicker(): void {
+    setKeyword('');
+    setExpanded([]);
+  }
   const lines = activePackage?.lines ?? [];
   const total = lines.reduce((sum, line) => {
     const item = itemById.get(line.itemId);
@@ -777,7 +811,8 @@ function PackagesTab() {
   function openNew(): void {
     setEditing(null);
     setDraftName('');
-    setDraftLines([{ itemId: items[0]?.id ?? '', quantity: 1 }]);
+    setDraftLines([]);
+    resetPicker();
     setFormOpen(true);
   }
 
@@ -785,11 +820,20 @@ function PackagesTab() {
     setEditing(pack);
     setDraftName(pack.name);
     setDraftLines(pack.lines.map((line) => ({ ...line })));
+    resetPicker();
     setFormOpen(true);
   }
 
   async function submit(): Promise<void> {
     if (!currentUser) return;
+    if (!draftName.trim()) {
+      toast('请填写组合名称', 'info');
+      return;
+    }
+    if (draftLines.length === 0) {
+      toast('请至少添加一个收费项目', 'info');
+      return;
+    }
     setSaving(true);
     try {
       const saved = await saveChargePackage({ id: editing?.id, name: draftName, lines: draftLines }, currentUser.id);
@@ -907,24 +951,97 @@ function PackagesTab() {
       </div>
     </section>
 
-    <Modal open={formOpen} onClose={() => !saving && setFormOpen(false)} title={editing ? '编辑组合收费' : '新增组合收费'} width={620}
-      footer={<><Button onClick={() => setFormOpen(false)} disabled={saving}>取消</Button><Button variant="primary" onClick={submit} loading={saving} disabled={!isAdmin}>保存</Button></>}>
+    <Modal open={formOpen} onClose={() => !saving && setFormOpen(false)} title={editing ? '编辑组合收费' : '新增组合收费'} width={800}
+      footer={<><Button onClick={() => setFormOpen(false)} disabled={saving}>取消</Button><Button variant="primary" onClick={submit} loading={saving} disabled={!isAdmin}>确定</Button></>}>
       <div className="charge-package-form">
         <Field label="组合名称" required>
-          <input className="input" value={draftName} maxLength={60} onChange={(event) => setDraftName(event.target.value)} placeholder="如 基础收费" />
+          <input className="input" value={draftName} maxLength={60} onChange={(event) => setDraftName(event.target.value)} placeholder="如 基础收费组合" />
         </Field>
-        <div className="charge-package-lines">
-          <div className="charge-package-lines-head"><span>收费项目</span><span>数量</span><span /></div>
-          {draftLines.map((line, index) => (
-            <div className="charge-package-line" key={`${line.itemId}-${index}`}>
-              <select className="select" value={line.itemId} onChange={(event) => setDraftLines((before) => before.map((row, rowIndex) => rowIndex === index ? { ...row, itemId: event.target.value } : row))}>
-                {selectableItems.map((item) => <option key={item.id} value={item.id}>{categoryById.get(item.category)?.name ?? '未分类'} / {item.name}</option>)}
-              </select>
-              <input className="input" type="number" min={1} step={1} value={line.quantity} onChange={(event) => setDraftLines((before) => before.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: Math.max(1, Number(event.target.value) || 1) } : row))} />
-              <button type="button" className="charge-package-remove" onClick={() => setDraftLines((before) => before.filter((_, rowIndex) => rowIndex !== index))}><X size={14} /></button>
+        <div className="charge-package-picker">
+          <aside className="charge-picker-side">
+            <div className="charge-picker-search">
+              <Search size={13} />
+              <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索收费项目" aria-label="搜索收费项目" />
             </div>
-          ))}
-          <Button size="sm" icon={<Plus size={13} />} onClick={() => setDraftLines((before) => [...before, { itemId: items[0]?.id ?? '', quantity: 1 }])}>添加一行</Button>
+            <div className="charge-picker-list">
+              {pickerGroups.length === 0 && <div className="charge-picker-empty">暂无可用收费项目</div>}
+              {pickerGroups.map((group, index) => {
+                const open = expanded.includes(group.key) || !!keyword.trim() || (expanded.length === 0 && index === 0);
+                return (
+                  <div className="charge-picker-group" key={group.key}>
+                    <button type="button" className={`charge-picker-group-head${open ? ' open' : ''}`} onClick={() => toggleGroup(group.key)}>
+                      {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <span>{group.name}</span>
+                      <em className="charge-picker-count">{group.items.length}</em>
+                    </button>
+                    {open && (group.items.length
+                      ? group.items.map((item) => (
+                        <button type="button" key={item.id} className="charge-picker-item" onClick={() => addLine(item)} title={`添加 ${item.name}`}>
+                          <span className="charge-picker-item-text">
+                            <b>{item.name}</b>
+                            <small>{item.code}</small>
+                          </span>
+                          <em>¥{item.price}</em>
+                        </button>
+                      ))
+                      : <div className="charge-picker-group-empty">该分类暂无项目</div>)}
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+          <section className="charge-picker-main">
+            <div className="charge-table-wrap charge-picker-table-wrap">
+              <table className="charge-table charge-package-table">
+                <thead>
+                  <tr>
+                    <th>收费分类</th>
+                    <th className="charge-col-name">项目名称</th>
+                    <th>项目编码</th>
+                    <th className="charge-col-center">单位</th>
+                    <th className="charge-col-center">单价</th>
+                    <th className="charge-col-center">数量</th>
+                    <th className="charge-col-center">合计</th>
+                    <th className="charge-col-center">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {draftLines.length === 0 && (
+                    <tr><td colSpan={8} className="charge-picker-empty-cell"><EmptyState compact icon={<Folder size={28} strokeWidth={1.5} />} title="暂无数据" /></td></tr>
+                  )}
+                  {draftLines.map((line, index) => {
+                    const item = itemById.get(line.itemId);
+                    return (
+                      <tr key={`${line.itemId}-${index}`}>
+                        <td>{item ? categoryById.get(item.category)?.name ?? '未分类' : '项目已删除'}</td>
+                        <td className="charge-col-name">{item?.name ?? '—'}</td>
+                        <td>{item?.code ?? '—'}</td>
+                        <td className="charge-col-center">{item?.unit ?? '—'}</td>
+                        <td className="charge-col-center">¥{item?.price ?? 0}</td>
+                        <td className="charge-col-center">
+                          <input className="input charge-package-qty" type="number" min={1} step={1} value={line.quantity}
+                            onChange={(event) => setDraftLines((before) => before.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: Math.max(1, Number(event.target.value) || 1) } : row))} />
+                        </td>
+                        <td className="charge-col-center">¥{(item?.price ?? 0) * line.quantity}</td>
+                        <td className="charge-col-center">
+                          <button type="button" className="charge-package-remove" onClick={() => setDraftLines((before) => before.filter((_, rowIndex) => rowIndex !== index))} aria-label="移除"><X size={14} /></button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {draftLines.length > 0 && (
+                  <tfoot>
+                    <tr>
+                      <td colSpan={6} className="charge-total-label">合计：</td>
+                      <td className="charge-col-center">¥{draftTotal}</td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </section>
         </div>
       </div>
     </Modal>

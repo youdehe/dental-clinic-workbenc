@@ -193,9 +193,10 @@ export function caseSummaryText(data: CasePresentationData, checklist: CaseCheck
   return lines.join('\n');
 }
 
-export async function recordCaseExport(patientId: string, actorId: string, format: 'TEXT' | 'PRINT'): Promise<void> {
+export async function recordCaseExport(patientId: string, actorId: string, format: 'TEXT' | 'PRINT' | 'PPT'): Promise<void> {
+  const label = format === 'PRINT' ? '打印' : format === 'PPT' ? '导出演讲 PPT' : '导出';
   await recordAudit({
     actorId, action: 'EXPORT', entityType: 'CasePresentation', entityId: patientId,
-    summary: `${format === 'PRINT' ? '打印' : '导出'}病例展示与核对摘要`,
+    summary: `${label}病例展示与核对摘要`,
   });
 }

@@ -11,6 +11,7 @@ import {
 } from '@/services/labService';
 import { createId, nowIso } from '@/services/id';
 import { Button, Field } from './ui';
+import { WechatPickButton } from './WechatPickButton';
 import { TOOTH_RANGES, ToothQuadrantChart, toothRangeCodes } from './ToothQuadrant';
 import { LabOrderItemCards } from './LabOrderItemCards';
 import { LabItemImageGallery } from './LabItemImages';
@@ -376,6 +377,9 @@ export const LabOrderItemsEditor = forwardRef<LabOrderItemsEditorHandle, {
             <ImagePlus size={17} />
             <span>{imageProcessing ? '正在处理图片…' : '点击或拖入牙位图 / 照片'}</span>
             <small>JPG、PNG、WebP；自动压缩，仅存本机</small>
+          </div>
+          <div className="lab-item-wechat-pick">
+            <WechatPickButton disabled={imageProcessing} title="从微信文件传输助手选择牙位图、模型照片或设计截图" onPick={addImages} />
           </div>
           <LabItemImageGallery
             images={draft.images}

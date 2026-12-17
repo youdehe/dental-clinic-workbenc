@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  ChevronDown, ChevronRight, Factory, ImagePlus, Plus, Quote, Search, Settings2, Sparkles, X,
+  ChevronDown, ChevronRight, Factory, FileSignature, ImagePlus, Images, Plus, Quote, Search, Settings2, Sparkles, UserRound, X,
 } from 'lucide-react';
 import { CLINIC_ID, db } from '@/data/db';
 import { VISIT_TYPE_LABELS } from '@/domain/labels';
 import type {
-  ClinicalAsset, Encounter, LabOrder, Patient, RecordTemplateCategory, RecordTextField, VisitType,
+  ClinicalAsset, Encounter, EncounterConsent, LabOrder, Patient, RecordTemplateCategory, RecordTextField, VisitType,
 } from '@/domain/types';
 import { labOrderDisplayName, labOrderQuantity } from '@/domain/labOrder';
+import { openWechatPicker, closeWechatPicker } from '@/services/wechatPickerBus';
 import { ageFromBirthDate, formatDate, nowIso, todayLocal } from '@/services/id';
 import { saveEncounter } from '@/services/patientService';
 import {
@@ -22,10 +23,12 @@ import { SuggestingTextarea } from './SuggestingTextarea';
 import { RecordQualityModal } from './RecordQualityModal';
 import { getAssetObjectUrl, importClinicalAsset, linkAssetToRecordField } from '@/services/assetService';
 import { useSession } from '@/services/session';
-import { Badge, Button, useToast } from '@/components/ui';
+import { Badge, Button, ConfirmDialog, useToast } from '@/components/ui';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { LAB_STATUS_LABELS, LAB_STATUS_TONES } from '@/services/labService';
 import { LabOrderFormModal } from '@/pages/LabOrdersPage';
+import { EncounterConsentModal } from './EncounterConsentModal';
+import { PatientFormModal } from './PatientFormModal';
 import { TOOTH_RANGES, ToothQuadrantChart, ToothQuadrantMap, toothRangeCodes } from '@/components/ToothQuadrant';
 import femaleAvatar from '@/assets/patient-female.png';
 import maleAvatar from '@/assets/patient-male.png';
@@ -77,13 +80,15 @@ function rowHasContent(item: Record<string, string | undefined>) {
 }
 
 export function RecordDrawer({
-  open, patient, encounter, onClose, onSaved,
+  open, patient, encounter, onClose, onSaved, onRequestTreatment,
 }: {
   open: boolean;
   patient?: Patient;
   encounter?: Encounter | null;
   onClose: () => void;
   onSaved?: (encounter: Encounter) => void;
+  /** 病历保存并关闭后，询问是否继续开具处置与收费。 */
+  onRequestTreatment?: (encounter: Encounter) => void;
 }) {
   const navigate = useNavigate();
   const { currentUser, users, can } = useSession();
@@ -115,6 +120,13 @@ export function RecordDrawer({
     [encounter?.id],
     [] as LabOrder[],
   );
+  const encounterConsents = useLiveQuery(
+    () => encounter
+      ? db.encounterConsents.where('encounterId').equals(encounter.id).reverse().sortBy('printedAt')
+      : Promise.resolve([] as EncounterConsent[]),
+    [encounter?.id],
+    [] as EncounterConsent[],
+  );
 
   const [fieldLines, setFieldLines] = useState<Record<RecordTextField, string[]>>(EMPTY_LINES);
   const [visitType, setVisitType] = useState<VisitType>('FOLLOW_UP');
@@ -137,11 +149,17 @@ export function RecordDrawer({
   const [labFormOpen, setLabFormOpen] = useState(false);
   const [labEditing, setLabEditing] = useState<LabOrder | null>(null);
   const [labReturnAction, setLabReturnAction] = useState<'none' | 'close-record'>('none');
+  const [consentModalOpen, setConsentModalOpen] = useState(false);
+  const [patientFormOpen, setPatientFormOpen] = useState(false);
+  /** 病历保存后的后续动作确认：是否继续开具处置与收费，以及是否还需补建加工单。 */
+  const [afterSavePrompt, setAfterSavePrompt] = useState<{ encounter: Encounter; pendingLab: boolean } | null>(null);
+  const [activeConsent, setActiveConsent] = useState<EncounterConsent | null>(null);
   const [saving, setSaving] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [qualitySession, setQualitySession] = useState(0);
   const [reviewedSignature, setReviewedSignature] = useState('');
   const [uploading, setUploading] = useState(false);
+  // 复用全局微信选择器：同一个内嵌页面，登录一次后无需重复扫码。
   /** 当前展开“关联已有影像”的辅助检查行号；null 表示全部收起。 */
   const [auxPickerOpen, setAuxPickerOpen] = useState<number | null>(null);
   const [auxUploadLine, setAuxUploadLine] = useState(0);
@@ -218,6 +236,8 @@ export function RecordDrawer({
     setLabFormOpen(false);
     setLabEditing(null);
     setLabReturnAction('none');
+    setConsentModalOpen(false);
+    setActiveConsent(null);
     // 打开时仅按当前就诊快照初始化，编辑过程中的输入不再被外部刷新覆盖。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, encounter?.id]);
@@ -253,11 +273,11 @@ export function RecordDrawer({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !templateModal && !labFormOpen && !qualityOpen) onClose();
+      if (event.key === 'Escape' && !templateModal && !labFormOpen && !qualityOpen && !consentModalOpen && !patientFormOpen && !afterSavePrompt) onClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [open, templateModal, labFormOpen, qualityOpen, onClose]);
+  }, [open, templateModal, labFormOpen, qualityOpen, consentModalOpen, patientFormOpen, afterSavePrompt, onClose]);
 
   const suggestionIndex = useMemo(() => buildSuggestionIndex({ templates, phrases }), [templates, phrases]);
   const allRecordText = RECORD_FIELD_KEYS.map((key) => values[key]).join('\n');
@@ -446,35 +466,53 @@ export function RecordDrawer({
     }
   };
 
-  const persist = async (print: boolean) => {
-    const saved = await saveRecord();
-    if (!saved) return;
-    if (print) printRecord(patient, saved, values, doctorName);
+  /** 打开加工单弹窗；病历已保存，取消加工单不会丢失病历。 */
+  const openLabAfterSave = () => {
+    setLabEditing(null);
+    setLabReturnAction('close-record');
+    setLabFormOpen(true);
+  };
+
+  /**
+   * 病历保存后的统一后续动作：先询问是否继续开具处置与收费；
+   * 勾选“保存后添加加工单”时，选择“暂不处置”会接着打开加工单，避免跳过用户勾选的步骤。
+   */
+  const finishAfterSave = (saved: Encounter) => {
+    if (onRequestTreatment) {
+      setAfterSavePrompt({ encounter: saved, pendingLab: addLabAfterSave });
+      return;
+    }
     if (addLabAfterSave) {
-      // 先保存病历，再叠加加工单弹窗；取消加工单不会丢失已保存的病历。
-      setLabEditing(null);
-      setLabReturnAction('close-record');
-      setLabFormOpen(true);
+      openLabAfterSave();
       return;
     }
     onClose();
   };
 
-  const uploadImages = async (files: FileList | null) => {
+  const persist = async (print: boolean) => {
+    const saved = await saveRecord();
+    if (!saved) return;
+    if (print) printRecord(patient, saved, values, doctorName);
+    finishAfterSave(saved);
+  };
+
+  const uploadImages = async (files: FileList | File[] | null) => {
     if (!files?.length || !currentUser || !encounter || !patient) return;
     setUploading(true);
     try {
       let done = 0;
       for (const file of Array.from(files)) {
-        await importClinicalAsset({
-          file, patientId: patient.id, encounterId: encounter.id,
-          category: 'INTRAORAL_PHOTO', examinedAt: todayLocal(),
-        }, currentUser.id);
-        done += 1;
+        try {
+          await importClinicalAsset({
+            file, patientId: patient.id, encounterId: encounter.id,
+            category: 'INTRAORAL_PHOTO', examinedAt: todayLocal(),
+          }, currentUser.id);
+          done += 1;
+        } catch (error) {
+          toast(`${file.name}：${error instanceof Error ? error.message : '上传失败'}`, 'error');
+        }
       }
-      toast(`已上传 ${done} 张影像并绑定本次就诊`);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '影像上传失败', 'error');
+      if (done) toast(`已上传 ${done} 张影像并绑定本次就诊`);
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -494,7 +532,7 @@ export function RecordDrawer({
     .map(previewOfAsset)
     .filter((item): item is { id: string; url: string; name: string } => !!item);
 
-  const uploadAuxiliaryImages = async (files: FileList | null, line: number) => {
+  const uploadAuxiliaryImages = async (files: FileList | File[] | null, line: number) => {
     if (!files?.length || !currentUser || !encounter || !patient) return;
     setUploading(true);
     try {
@@ -602,6 +640,9 @@ export function RecordDrawer({
           <span className="record-meta">病历号：{patient?.chartNo ?? '—'}</span>
           <span className="record-meta">手机号：{patient?.phone || '—'}</span>
           <span className="record-meta">出生日期：{patient?.birthDate ? formatDate(patient.birthDate) : '未记录'}{age === null ? '' : ` · ${age}岁`}</span>
+          {patient && <button type="button" className="record-field-setting" onClick={() => setPatientFormOpen(true)} title="补充过敏史、既往病史、备注等基础信息">
+            <UserRound size={12} />基础信息
+          </button>}
           <button type="button" className="record-field-setting" onClick={() => { onClose(); navigate('/management/records'); }}>
             <Settings2 size={12} />栏位设置
           </button>
@@ -628,6 +669,31 @@ export function RecordDrawer({
               <option value="">请选择</option>
               {nurses.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
             </select>
+          </span>
+          <span className="record-visit-lab">
+            <label className="record-lab-check">
+              <input
+                type="checkbox"
+                checked={addLabAfterSave}
+                disabled={!encounter}
+                onChange={(event) => setAddLabAfterSave(event.target.checked)}
+              />
+              <span>保存后添加加工单</span>
+            </label>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Plus size={13} />}
+              disabled={!encounter || !patient || saving}
+              onClick={() => void openNewLabOrder()}
+            >{saving ? '保存病历中…' : '添加加工单'}</Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<FileSignature size={13} />}
+              disabled={!encounter}
+              onClick={() => { setActiveConsent(null); setConsentModalOpen(true); }}
+            >添加知情同意书</Button>
           </span>
         </div>
 
@@ -712,6 +778,16 @@ export function RecordDrawer({
                           </button>
                           <button
                             type="button"
+                            className="record-aux-button record-aux-wechat"
+                            disabled={!encounter || uploading}
+                            title="从微信文件传输助手接收影像，归档后关联到本行辅助检查"
+                            onClick={() => openWechatPicker(async (picked) => {
+                              closeWechatPicker();
+                              await uploadAuxiliaryImages(picked, index);
+                            })}
+                          ><Images size={13} />微信选图</button>
+                          <button
+                            type="button"
                             className="record-aux-button"
                             disabled={!encounter || !otherPreviews.length}
                             onClick={() => setAuxPickerOpen((open) => open === index ? null : index)}
@@ -753,6 +829,13 @@ export function RecordDrawer({
                     <ImagePlus size={18} />
                     <span>{uploading ? '上传中…' : '上传照片'}</span>
                   </button>
+                  <button type="button" className="record-upload record-upload-wechat" onClick={() => openWechatPicker(async (picked) => {
+                    closeWechatPicker();
+                    await uploadImages(picked);
+                  })} disabled={uploading || !encounter} title="从微信文件传输助手接收图片，归档后从待选照片里移除">
+                    <Images size={18} />
+                    <span>微信选图</span>
+                  </button>
                   <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => void uploadImages(event.target.files)} />
                   {!!previews.length && <div className="record-photo-strip">
                     {previews.slice(0, 8).map((item) => <img key={item.id} src={item.url} alt={item.name} title={item.name} />)}
@@ -761,29 +844,10 @@ export function RecordDrawer({
                 </div>
               </div>
 
-              <div className="record-row record-lab-row">
+              {linkedLabOrders.length > 0 && <div className="record-row record-lab-row">
                 <label className="record-row-label">加工单</label>
                 <div className="record-lab-content">
-                  <div className="record-lab-toolbar">
-                    <label className="record-lab-check">
-                      <input
-                        type="checkbox"
-                        checked={addLabAfterSave}
-                        disabled={!encounter}
-                        onChange={(event) => setAddLabAfterSave(event.target.checked)}
-                      />
-                      <span>保存病历后添加加工单</span>
-                    </label>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<Plus size={13} />}
-                      disabled={!encounter || !patient || saving}
-                      onClick={() => void openNewLabOrder()}
-                    >{saving ? '保存病历中…' : '添加加工单'}</Button>
-                    <span className="record-lab-hint">自动关联本次就诊与病历，保存后同步到技加工模块</span>
-                  </div>
-                  {linkedLabOrders.length > 0 ? <div className="record-lab-list">
+                  <div className="record-lab-list">
                     {linkedLabOrders.map((order) => <div className="record-lab-item" key={order.id}>
                       <span className="record-lab-icon"><Factory size={15} /></span>
                       <div className="record-lab-main">
@@ -799,9 +863,23 @@ export function RecordDrawer({
                         onClick={() => { setLabEditing(order); setLabReturnAction('none'); setLabFormOpen(true); }}
                       >编辑</Button>}
                     </div>)}
-                  </div> : <div className="record-lab-empty">本次病历暂未关联加工单</div>}
+                  </div>
                 </div>
-              </div>
+              </div>}
+              {encounterConsents.length > 0 && <div className="record-row record-consent-row">
+                <label className="record-row-label">知情同意书</label>
+                <div className="record-consent-list">
+                  {encounterConsents.map((item) => <button
+                    type="button"
+                    key={item.id}
+                    className="record-consent-item"
+                    onClick={() => { setActiveConsent(item); setConsentModalOpen(true); }}
+                  >
+                    <FileSignature size={15} />
+                    <span><strong>{item.templateName}</strong><small>打印于 {formatDate(item.printedAt, true)} · {item.assetIds.length ? `已关联 ${item.assetIds.length} 张签署照片` : '待上传签署照片'}</small></span>
+                  </button>)}
+                </div>
+              </div>}
             </div>
           </section>
 
@@ -892,7 +970,7 @@ export function RecordDrawer({
           const saved = await saveRecord(true);
           if (saved) {
             setQualityOpen(false);
-            onClose();
+            finishAfterSave(saved);
           }
         }}
       />
@@ -934,6 +1012,50 @@ export function RecordDrawer({
           setLabReturnAction('none');
         }}
       />
+
+      <EncounterConsentModal
+        open={consentModalOpen}
+        onClose={() => { setConsentModalOpen(false); setActiveConsent(null); }}
+        encounterId={encounter?.id}
+        patient={patient}
+        clinicName={clinic?.shortName || clinic?.name || '本门诊'}
+        clinicalContext={[values.diagnosis, values.treatmentPlan, values.treatment, values.orders].filter(Boolean).join('\n')}
+        consent={activeConsent ? encounterConsents.find((item) => item.id === activeConsent.id) ?? activeConsent : null}
+      />
+
+      {patient && <PatientFormModal
+        open={patientFormOpen}
+        patient={patient}
+        showQuickActions={false}
+        onClose={() => setPatientFormOpen(false)}
+        onSaved={() => setPatientFormOpen(false)}
+      />}
+
+      {afterSavePrompt && <ConfirmDialog
+        open
+        title="病历已保存，是否前往处置与收费？"
+        confirmText="前往处置与收费"
+        onClose={() => {
+          const pending = afterSavePrompt;
+          setAfterSavePrompt(null);
+          if (pending.pendingLab) openLabAfterSave();
+          else onClose();
+        }}
+        onConfirm={() => {
+          const target = afterSavePrompt;
+          setAfterSavePrompt(null);
+          onClose();
+          onRequestTreatment?.(target.encounter);
+        }}
+      >
+        <p>
+          病历已保存。是否为 <strong>{patient?.name ?? '该患者'}</strong> 本次就诊继续开具处置项目？
+          可以先把处置项目保存下来，再到前台收款。
+        </p>
+        {afterSavePrompt.pendingLab
+          ? <p>本次已勾选“保存后添加加工单”，点“取消”会先打开加工单。</p>
+          : <p>点“取消”将直接关闭病历，稍后可在今日接诊里再开具处置。</p>}
+      </ConfirmDialog>}
 
       {templateModal && <div className="record-mini-backdrop" role="dialog" aria-modal="true" aria-label="另存为模板">
         <div className="record-mini">

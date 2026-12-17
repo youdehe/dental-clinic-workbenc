@@ -144,6 +144,7 @@ export const ASSET_CATEGORY: Record<AssetCategory, { label: string; short: strin
   LAB_WORK: { label: '技加工', short: '技加工', accept: 'image/*,.pdf,.stl' },
   OTHER: { label: '其他', short: '其他', accept: '*/*' },
   INTRAORAL_PHOTO: { label: '口内照片', short: '口内', accept: 'image/*' },
+  CONSENT_SIGNED: { label: '签署知情同意书', short: '同意书', accept: 'image/*' },
   EXTRAORAL_PHOTO: { label: '口外照片', short: '口外', accept: 'image/*' },
   REPORT_ATTACHMENT: { label: '报告附件', short: '附件', accept: '.pdf,image/*' },
 };

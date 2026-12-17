@@ -13,6 +13,7 @@ import {
   type ParsedConsentRow,
 } from './consentTemplateImportService';
 import { detectConsentTitle, groupOcrConsentPages, type ConsentOcrPage } from './consentOcrService';
+import { batchUpdateConsentStatus, setConsentCategoryDefault } from './recordSettingsService';
 
 const admin: User = {
   id: 'u-consent-import-admin', tenantId: 't', clinicId: 'c', createdAt: '', updatedAt: '', syncVersion: 1,
@@ -131,6 +132,55 @@ describe('consentTemplateImportService 对比与写入', () => {
     corrected[0].action = 'create';
     await executeConsentImport(corrected, admin.id);
     expect(await db.consentTemplates.filter((item) => item.name === '待修正').count()).toBe(1);
+  });
+
+  it('同一分类只保留一份默认同意书，设置为新默认时自动取消旧默认', async () => {
+    const first = template('def-1', '拔牙同意书甲', '1.0', '正文一', { category: '拔牙', categoryDefault: true });
+    const second = template('def-2', '拔牙同意书乙', '1.0', '正文二', { category: '拔牙' });
+    const otherCategory = template('def-3', '美白同意书', '1.0', '正文三', { category: '美白', categoryDefault: true });
+    await db.consentTemplates.bulkPut([first, second, otherCategory]);
+
+    await setConsentCategoryDefault(second.id, true, admin.id);
+    expect(await db.consentTemplates.get(first.id)).toMatchObject({ categoryDefault: false, content: '正文一' });
+    expect(await db.consentTemplates.get(second.id)).toMatchObject({ categoryDefault: true, content: '正文二' });
+    expect(await db.consentTemplates.get(otherCategory.id)).toMatchObject({ categoryDefault: true });
+
+    await setConsentCategoryDefault(second.id, false, admin.id);
+    expect(await db.consentTemplates.get(second.id)).toMatchObject({ categoryDefault: false });
+    expect(await db.auditEvents.where('entityType').equals('ConsentTemplate').count()).toBe(3);
+    await expect(setConsentCategoryDefault(second.id, true, assistant.id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('批量复核并启用只改状态，逐份写入审计与同步队列', async () => {
+    const draft = template('batch-draft', '草稿', '1.0', '原正文一', { active: false, reviewStatus: 'DRAFT' });
+    const reviewed = template('batch-reviewed', '已复核', '1.0', '原正文二', { active: false, reviewStatus: 'REVIEWED' });
+    await db.consentTemplates.bulkPut([draft, reviewed]);
+    const result = await batchUpdateConsentStatus([draft.id, reviewed.id, draft.id], 'REVIEW_ENABLE', admin.id);
+    expect(result).toEqual({ selected: 2, changed: 2 });
+    const saved = await db.consentTemplates.bulkGet([draft.id, reviewed.id]);
+    expect(saved.every((item) => item?.active && item.reviewStatus === 'REVIEWED')).toBe(true);
+    expect(saved.map((item) => item?.content)).toEqual(['原正文一', '原正文二']);
+    expect(await db.auditEvents.where('entityType').equals('ConsentTemplate').count()).toBe(2);
+    expect(await db.outbox.where('entityType').equals('ConsentTemplate').count()).toBe(2);
+  });
+
+  it('普通批量启用不能绕过草稿复核，失败时整批不写入', async () => {
+    const draft = template('batch-block-draft', '草稿', '1.0', '正文一', { active: false, reviewStatus: 'DRAFT' });
+    const reviewed = template('batch-block-reviewed', '已复核', '1.0', '正文二', { active: false, reviewStatus: 'REVIEWED' });
+    await db.consentTemplates.bulkPut([draft, reviewed]);
+    await expect(batchUpdateConsentStatus([draft.id, reviewed.id], 'ENABLE', admin.id)).rejects.toMatchObject({ code: 'CONSENT_BATCH_REVIEW_REQUIRED' });
+    expect((await db.consentTemplates.bulkGet([draft.id, reviewed.id])).every((item) => item?.active === false)).toBe(true);
+    expect(await db.auditEvents.count()).toBe(0);
+    await expect(batchUpdateConsentStatus([draft.id], 'REVIEW_ENABLE', assistant.id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('批量停用不改变复核状态，空选择与不存在记录会被拒绝', async () => {
+    const active = template('batch-disable', '启用模板', '1.0', '正文', { active: true, reviewStatus: 'REVIEWED' });
+    await db.consentTemplates.put(active);
+    await batchUpdateConsentStatus([active.id], 'DISABLE', admin.id);
+    expect(await db.consentTemplates.get(active.id)).toMatchObject({ active: false, reviewStatus: 'REVIEWED', content: '正文' });
+    await expect(batchUpdateConsentStatus([], 'DISABLE', admin.id)).rejects.toMatchObject({ code: 'CONSENT_BATCH_EMPTY' });
+    await expect(batchUpdateConsentStatus(['missing'], 'DISABLE', admin.id)).rejects.toMatchObject({ code: 'CONSENT_BATCH_NOT_FOUND' });
   });
 
   it('同批同名称同版本重复行均标记错误，阻止整批写入', async () => {

@@ -57,6 +57,8 @@ export interface Clinic extends BaseEntity {
   address?: string;
   phone?: string;
   shortName?: string;
+  /** 诊所标识（Logo），保存为压缩后的 data URL，可直接用于 <img>。 */
+  logoDataUrl?: string;
   businessHours?: string;
   chairCount?: number;
   region?: string;
@@ -152,6 +154,22 @@ export interface ConsentTemplate extends BaseEntity {
   defaultKey?: string;
   /** 同一分类下新建同意书时优先引用的默认文本。 */
   categoryDefault?: boolean;
+}
+
+/** 本次病历打印/归档的知情同意书；仅记录打印与签署照片关联，不等同电子签名或时间戳存证。 */
+export interface EncounterConsent extends BaseEntity {
+  patientId: string;
+  encounterId: string;
+  templateId: string;
+  templateName: string;
+  category: ConsentCategory;
+  templateVersion: string;
+  /** 打印时的模板正文快照，后续模板修改不影响本次病历中的文书。 */
+  contentSnapshot: string;
+  printedAt: string;
+  printedBy: string;
+  /** 签署后的纸质同意书照片；可上传多张。 */
+  assetIds: string[];
 }
 
 export interface PeriodontalThresholds {
@@ -451,6 +469,7 @@ export type AssetCategory =
   | 'OTHER'
   // 旧分类键保留兼容历史数据，新数据请使用上方正式分类。
   | 'INTRAORAL_PHOTO'
+  | 'CONSENT_SIGNED'
   | 'EXTRAORAL_PHOTO'
   | 'REPORT_ATTACHMENT';
 export type AssetStatus = 'UPLOADING' | 'PROCESSING' | 'READY' | 'NEEDS_MATCH' | 'ERROR';

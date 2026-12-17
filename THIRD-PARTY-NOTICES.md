@@ -30,6 +30,7 @@
 | dayjs | 1.11.23 | MIT | iamkun | 日期时间处理 |
 | fflate | 0.8.4 | MIT | Arjun Barrett | ZIP / 压缩流处理 |
 | lucide-react | 0.468.0 | ISC | Lucide Contributors | 图标库 |
+| pptxgenjs | 4.0.1 | MIT | Brent Ely 及贡献者 | 本地生成病例演讲 PPTX 文件 |
 
 ## 二、构建与开发依赖（不进入运行时代码）
 

@@ -8,6 +8,7 @@ import {
 } from '@/services/expenseReceiptService';
 import { createId } from '@/services/id';
 import { Button, useToast } from '@/components/ui';
+import { WechatPickButton } from '@/components/WechatPickButton';
 
 const MAX_RECEIPTS = 6;
 
@@ -74,7 +75,7 @@ export function ExpenseReceiptUploader({
     return current;
   };
 
-  const addFiles = async (files: FileList | null) => {
+  const addFiles = async (files: FileList | File[] | null) => {
     if (!files?.length) return;
     const additions: PendingExpenseReceipt[] = [];
     for (const file of Array.from(files)) {
@@ -104,6 +105,7 @@ export function ExpenseReceiptUploader({
     <div className="expense-receipt-actions">
       <Button size="sm" type="button" variant="secondary" icon={<Camera size={14} />} onClick={() => cameraRef.current?.click()}>拍照识别</Button>
       <Button size="sm" type="button" variant="ghost" icon={<FileImage size={14} />} onClick={() => galleryRef.current?.click()}>选择票据照片</Button>
+      <WechatPickButton variant="primary" onPick={addFiles} title="从微信文件传输助手选择票据照片并自动识别" />
       <span>支持 JPG / PNG / WebP，单张≤15MB；最多 {MAX_RECEIPTS} 张。识别结果需核对，原图随支出保存。</span>
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="native-file-input" aria-label="拍摄支出票据" onChange={(event) => void addFiles(event.target.files)} />
       <input ref={galleryRef} type="file" multiple accept="image/jpeg,image/png,image/webp" className="native-file-input" aria-label="选择支出票据照片" onChange={(event) => void addFiles(event.target.files)} />

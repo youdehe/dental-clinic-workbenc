@@ -24,6 +24,7 @@ import {
   scanInbound, searchScanMaterials, setInventoryItemActive,
 } from '@/services/inventoryService';
 import { PatientSelect } from '@/components/PatientSelect';
+import { WechatPickButton } from '@/components/WechatPickButton';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import {
   Badge, Button, EmptyState, Field, Metric, Modal, Notice, PageHeader, useToast,
@@ -637,7 +638,7 @@ export default function InventoryPage() {
     setPhotoMatchFor(null);
   }
 
-  async function handlePhotoFiles(files: FileList | null) {
+  async function handlePhotoFiles(files: FileList | File[] | null) {
     if (!files?.length || !currentUser) return;
     const images = Array.from(files).filter((file) => file.type.startsWith('image/'));
     if (!images.length) {
@@ -1515,6 +1516,9 @@ export default function InventoryPage() {
               <strong>{photoRecognizing ? '正在识别照片…' : '选择或追加多张照片'}</strong>
               <small>包装盒、瓶身、随货单、送货单均可；一次最多 {MAX_PHOTO_COUNT} 张，单张不超过 15MB。</small>
             </button>
+            <div className="inventory-photo-wechat">
+              <WechatPickButton variant="primary" disabled={photoRecognizing} onPick={handlePhotoFiles} title="从微信文件传输助手选择包装、随货单等照片并识别入库" />
+            </div>
             {photoProgress && (
               <div className="inventory-photo-progress">
                 <div><span style={{ width: `${photoProgress.percent}%` }} /></div>

@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowRight, Building2, CheckCircle2, Database, KeyRound, Pencil, Plus,
-  Save, Settings2, ShieldCheck, UserCog, UsersRound,
+  ArrowRight, Building2, CheckCircle2, Database, ImagePlus, KeyRound, Pencil, Plus,
+  Save, Settings2, ShieldCheck, Trash2, UserCog, UsersRound,
 } from 'lucide-react';
 import { CLINIC_ID, db } from '@/data/db';
 import type { User, UserRole } from '@/domain/types';
@@ -16,6 +16,7 @@ import { customPermissionCount, hasPermission, normalizePermissionOverrides, typ
 import { AuditPage } from './AuditPage';
 import { DataPage } from './DataPage';
 import { Badge, Button, Card, Field, Modal, Notice, PageHeader, useToast } from '@/components/ui';
+import { WechatPickButton } from '@/components/WechatPickButton';
 
 export function ClinicInfoPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -25,7 +26,7 @@ export function ClinicInfoPage() {
   };
   return <div className="management-page clinic-merged-page">
     <PageHeader title="诊所信息" description={activeTab === 'profile'
-      ? '维护门诊基础档案、联系方式、营业时间和牙椅数量；名称与简称显示在顶栏。'
+      ? '维护门诊基础档案、联系方式、营业时间和牙椅数量；Logo 与门诊名称一起显示在顶栏。'
       : '查看运营快捷入口，维护牙周提示与历史对比阈值；阈值不替代医生诊断。'} />
     <Card className="clinic-merged-tabs-card">
       <div className="tabs" role="tablist" aria-label="诊所信息设置">
@@ -44,8 +45,13 @@ function ClinicProfilePanel() {
   const { toast } = useToast();
   const clinic = useLiveQuery(() => db.clinics.get(CLINIC_ID), []);
   const [form, setForm] = useState({ name: '', shortName: '', code: '', phone: '', region: '', address: '', businessHours: '', chairCount: '3' });
+  // logoDraft：undefined 表示沿用已保存值；null 表示移除；字符串为待保存的新图。
+  const [logoDraft, setLogoDraft] = useState<string | null | undefined>(undefined);
+  const [logoBusy, setLogoBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const logoPreview = logoDraft === undefined ? clinic?.logoDataUrl : logoDraft;
 
   useEffect(() => {
     if (!clinic) return;
@@ -59,9 +65,31 @@ function ClinicProfilePanel() {
       businessHours: clinic.businessHours ?? '',
       chairCount: clinic.chairCount ? String(clinic.chairCount) : '',
     });
+    setLogoDraft(undefined);
   }, [clinic]);
 
   const update = (key: keyof typeof form, value: string) => setForm((before) => ({ ...before, [key]: value }));
+
+  const chooseLogo = async (file: File | undefined) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg'].includes(file.type)) {
+      setError('Logo 仅支持 PNG 或 JPG 图片。');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setError('Logo 原图不能超过 2 MB，请压缩后再上传。');
+      return;
+    }
+    setLogoBusy(true); setError('');
+    try {
+      setLogoDraft(await resizeClinicLogo(file));
+    } catch {
+      setError('图片读取失败，请重新选择清晰的 PNG 或 JPG 文件。');
+    } finally {
+      setLogoBusy(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
 
   const save = async () => {
     if (!currentUser) return;
@@ -75,6 +103,7 @@ function ClinicProfilePanel() {
         address: form.address,
         businessHours: form.businessHours,
         chairCount: form.chairCount ? Number(form.chairCount) : undefined,
+        logoDataUrl: logoDraft === undefined ? undefined : logoDraft ?? '',
       }, currentUser.id);
       toast('诊所基础信息已保存');
     } catch (saveError) {
@@ -90,9 +119,34 @@ function ClinicProfilePanel() {
     <Card>
       <div className="card-header"><div><div className="card-title">基础信息</div><span className="card-extra">诊所编码由本地工作区初始化，不可自行修改</span></div><div className="toolbar"><Badge tone="gray">本地单门店</Badge><Button variant="primary" size="sm" icon={<Save size={14} />} loading={saving} disabled={!canManageClinic} onClick={() => void save()}>保存资料</Button></div></div>
       <div className="card-body">
+        <div className="clinic-logo-row">
+          <div className="clinic-logo-preview">
+            {logoPreview ? <img src={logoPreview} alt="诊所 Logo 预览" /> : <Building2 size={30} strokeWidth={1.5} />}
+          </div>
+          <div className="clinic-logo-main">
+            <span className="field-label">诊所标识 / Logo</span>
+            <span className="field-hint">与门诊名称一起显示在顶栏左侧；支持 PNG、JPG，原图不超过 2 MB，上传后自动压缩。</span>
+            <div className="clinic-logo-actions">
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/png,image/jpeg"
+                className="native-file-input"
+                disabled={!canManageClinic || logoBusy}
+                onChange={(event) => void chooseLogo(event.target.files?.[0])}
+              />
+              <Button size="sm" icon={<ImagePlus size={14} />} loading={logoBusy} disabled={!canManageClinic} onClick={() => logoInputRef.current?.click()}>
+                {logoPreview ? '更换 Logo' : '上传 Logo'}
+              </Button>
+              <WechatPickButton disabled={!canManageClinic || logoBusy} title="从微信文件传输助手选择诊所 Logo 图片" onPick={(picked) => { if (picked[0]) void chooseLogo(picked[0]); }} />
+              {logoPreview && <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} disabled={!canManageClinic} onClick={() => setLogoDraft(null)}>移除</Button>}
+              {logoDraft !== undefined && <span className="clinic-logo-pending">尚未保存，请点击右上角“保存资料”生效</span>}
+            </div>
+          </div>
+        </div>
         <div className="form-grid management-profile-grid">
           <Field label="诊所全称" required><input className="input" value={form.name} disabled={!canManageClinic} onChange={(event) => update('name', event.target.value)} placeholder="如：天津河西世佳口腔诊所" /></Field>
-          <Field label="诊所简称" hint="显示在左上角顶栏，留空则使用全称"><input className="input" value={form.shortName} disabled={!canManageClinic} onChange={(event) => update('shortName', event.target.value)} placeholder="如：世佳口腔" /></Field>
+          <Field label="诊所简称" hint="与 Logo 一起显示在顶栏，留空则使用全称"><input className="input" value={form.shortName} disabled={!canManageClinic} onChange={(event) => update('shortName', event.target.value)} placeholder="如：世佳口腔" /></Field>
           <Field label="诊所编码"><input className="input mono" value={form.code} disabled /></Field>
           <Field label="联系电话"><input className="input" value={form.phone} disabled={!canManageClinic} onChange={(event) => update('phone', event.target.value)} placeholder="座机或手机号" /></Field>
           <Field label="所在地区"><input className="input" value={form.region} disabled={!canManageClinic} onChange={(event) => update('region', event.target.value)} placeholder="如：天津市河西区" /></Field>
@@ -106,7 +160,7 @@ function ClinicProfilePanel() {
       <Card>
         <div className="card-header"><div className="card-title">尚未接入的门店资料</div><Building2 size={16} color="#8a96a5" /></div>
         <div className="card-body">
-          <p className="management-muted">营业执照、医疗机构执业许可证、诊所标识、患者自助登记二维码和制度文件，需要单独的影像存储、预览与下载流程。本页不展示虚构资质或二维码。</p>
+          <p className="management-muted">营业执照、医疗机构执业许可证、患者自助登记二维码和制度文件，需要单独的影像存储、预览与下载流程。本页不展示虚构资质或二维码。</p>
         </div>
       </Card>
       <Card>
@@ -120,6 +174,33 @@ function ClinicProfilePanel() {
 }
 
 const ROLE_OPTIONS = Object.entries(ROLE_LABELS) as Array<[UserRole, string]>;
+
+/** Logo 统一压缩到 160px 见方以内并保留透明背景（PNG），避免本地库膨胀。 */
+async function resizeClinicLogo(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const maxSize = 160;
+  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('canvas unavailable');
+  context.clearRect(0, 0, width, height);
+  context.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+  const dataUrl = canvas.toDataURL(type, 0.85);
+  // 极端情况下 PNG 仍然偏大（如复杂照片），退化为 JPEG 白底。
+  if (dataUrl.length > 300_000 && type === 'image/png') {
+    context.fillStyle = '#ffffff';
+    context.globalCompositeOperation = 'destination-over';
+    context.fillRect(0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  }
+  return dataUrl;
+}
 
 export function HrManagementPage() {
   const { currentUser, isAdmin, can } = useSession();

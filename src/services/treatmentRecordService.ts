@@ -38,6 +38,7 @@ export interface TreatmentRecordGroup {
   outstandingFen?: number;
   totalFen?: number;
   hasClinicalText: boolean;
+  hasDraft: boolean;
 }
 
 export const TREATMENT_STATUS_LABELS: Record<TreatmentRecordStatus, string> = {
@@ -137,6 +138,7 @@ export function buildTreatmentRecordGroups(input: {
         outstandingFen,
         totalFen,
         hasClinicalText,
+        hasDraft: !!encounter.treatmentDraft,
       };
     })
     .filter((group) => group.lines.length > 0 || group.hasClinicalText)

@@ -21,6 +21,9 @@ import { QuickRegistrationModal } from '@/components/QuickRegistrationModal';
 import type { Patient } from '@/domain/types';
 import { PatientFormModal } from '@/components/PatientFormModal';
 import { AiAssistant } from '@/components/AiAssistant';
+import { importClinicalAsset } from '@/services/assetService';
+import { WechatImagePicker } from '@/components/WechatImagePicker';
+import { closeWechatPicker, getWechatPickerHandler, isWechatPickerOpen, openWechatPicker, subscribeWechatPicker } from '@/services/wechatPickerBus';
 
 const UI_SCALE_MIN = 80;
 const UI_SCALE_MAX = 120;
@@ -154,6 +157,7 @@ const GROUPS: NavGroup[] = [
           { label: '随访与提醒', path: '/follow-ups' },
           { label: '影像管理', path: '/assets', aliases: ['/management/assets'] },
           { label: '报告与沟通', path: '/reports' },
+          { label: '病例展示', path: '/management/cases' },
         ],
       },
       {
@@ -164,7 +168,6 @@ const GROUPS: NavGroup[] = [
       { label: '收费项目', path: '/management/charge-items' },
       { label: '会员管理', path: '/management/members' },
       { label: '病历设置', path: '/management/records' },
-      { label: '病例展示', path: '/management/cases' },
       { label: '影像 AI 分析', path: '/management/imaging-ai' },
       { label: '知情同意书', path: '/management/consents' },
       { label: '标签管理', path: '/management/tags' },
@@ -255,6 +258,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const searchWrapRef = useRef<HTMLFormElement>(null);
   const alertsRef = useRef<HTMLDivElement>(null);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [wechatPickerOpen, setWechatPickerOpen] = useState(false);
+  // 微信选择器由全局单例驱动：病历、影像上传等入口共用同一个内嵌页面，不必重复扫码。
+  useEffect(() => subscribeWechatPicker(() => setWechatPickerOpen(isWechatPickerOpen())), []);
   const [patientFormOpen, setPatientFormOpen] = useState(false);
   const [registerPatient, setRegisterPatient] = useState<Patient | null>(null);
   const [uiScale, setUiScale] = useState(() => {
@@ -557,8 +563,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className={`app-shell ${isPatientList ? 'patient-list-shell' : ''}`}>
       <nav className="primary-nav" aria-label="主导航">
-        <div className="brand">
-          <span className="brand-mark"><Activity size={21} strokeWidth={2.2} /></span>
+        <div className="brand" title={clinic?.shortName || clinic?.name || '本门诊'}>
+          <span className={`brand-mark${clinic?.logoDataUrl ? ' has-logo' : ''}`}>
+            {clinic?.logoDataUrl
+              ? <img src={clinic.logoDataUrl} alt={`${clinic.shortName || clinic.name || '诊所'} Logo`} />
+              : <Activity size={21} strokeWidth={2.2} />}
+          </span>
           <div className="brand-name">口腔工作台</div>
           <div className="brand-sub">CLINIC OS</div>
         </div>
@@ -604,7 +614,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-clinic">
-            <strong>{clinic?.name || clinic?.shortName || '本门诊'}</strong>
+            <span className={`clinic-mini-avatar${clinic?.logoDataUrl ? ' has-logo' : ''}`}>
+              {clinic?.logoDataUrl
+                ? <img src={clinic.logoDataUrl} alt="" />
+                : (clinic?.shortName || clinic?.name || '本').slice(0, 1)}
+            </span>
+            <div className="topbar-clinic-name">
+              <strong>{clinic?.shortName || clinic?.name || '本门诊'}</strong>
+              {!!clinic?.shortName && clinic.shortName !== clinic.name && (
+                <span title={clinic.name}>{clinic.name}</span>
+              )}
+            </div>
             <div className="clinic-zoom-controls" aria-label="系统显示比例">
               <button type="button" onClick={() => setUiScale((scale) => clampUiScale(scale - UI_SCALE_STEP))} disabled={uiScale <= UI_SCALE_MIN} aria-label="缩小系统字体和界面"><Minus size={14} /></button>
               <button type="button" className="clinic-zoom-reset" onClick={() => setUiScale(UI_SCALE_DEFAULT)} title="恢复100%" aria-label="恢复100%显示">{uiScale}%</button>
@@ -689,6 +709,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             )}
             {can('module.ai') && <AiAssistant />}
+            <button
+              type="button"
+              className="topbar-text-action topbar-wechat"
+              aria-label="影像对接：用微信文件传输助手接收手机照片"
+              title="打开微信文件传输助手：扫码登录后，手机发来的照片会自动进入待选照片，勾选即可归档到影像管理；关闭窗口不会退出登录"
+              onClick={() => openWechatPicker()}
+            ><Images size={20} /><span>影像对接</span></button>
             <button type="button" className="topbar-text-action topbar-help" aria-label="帮助中心" title={can('module.metrics') ? '指标与口径' : '当前员工无指标与口径页面权限'} disabled={!can('module.metrics')} onClick={() => navigate('/metrics')}><CircleHelp size={21} /><span>帮助中心</span></button>
             <button type="button" className="topbar-text-action topbar-miniprogram" aria-label="小程序尚未接入" title={can('module.dataSettings') ? '云端小程序尚未接入当前本地工作台' : '当前员工无数据管理权限'} disabled={!can('module.dataSettings')} onClick={() => navigate('/management/data')}><Smartphone size={20} /><span>小程序</span></button>
             <div className="topbar-notify" ref={alertsRef}>
@@ -903,6 +930,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         patient={registerPatient}
         onClose={() => setRegisterPatient(null)}
         onDone={() => navigate('/today')}
+      />
+      <WechatImagePicker
+        open={wechatPickerOpen}
+        onClose={() => { closeWechatPicker(); setWechatPickerOpen(false); }}
+        title="影像对接 · 微信文件传输助手"
+        onPick={async (files) => {
+          const handler = getWechatPickerHandler();
+          if (handler) { await handler(files); return; }
+          if (!currentUser) return;
+          let done = 0;
+          let failed = 0;
+          for (const file of files) {
+            try {
+              // 顶栏入口尚未绑定患者：先进入“待关联患者”的影像队列，之后在影像管理中关联。
+              await importClinicalAsset({
+                file, category: 'INTRAORAL_PHOTO', examinedAt: todayLocal(), source: '微信文件传输助手',
+              }, currentUser.id);
+              done += 1;
+            } catch {
+              failed += 1;
+            }
+          }
+          if (done) toast(`已归档 ${done} 张图片到影像管理（待关联患者）；可在影像管理中补挂患者。`, 'success', 5200);
+          if (failed) toast(`${failed} 张图片导入失败，请重新读取后再试。`, 'error', 6000);
+        }}
       />
     </div>
   );

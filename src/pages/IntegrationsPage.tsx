@@ -17,6 +17,7 @@ import {
 } from '@/services/integrationSettingsService';
 import { Badge, Button, Card, ConfirmDialog, Field, Notice, PageHeader, useToast } from '@/components/ui';
 import { PatientSelect } from '@/components/PatientSelect';
+import { WechatPickButton } from '@/components/WechatPickButton';
 import { LocalImagingImportModal } from '@/components/LocalImagingImportModal';
 import { DeviceImportModal } from '@/components/DisinfectionDeviceImportModal';
 import { FunctionalModulesPanel } from '@/components/FunctionalModulesPanel';
@@ -232,7 +233,7 @@ export function IntegrationsPage() {
     }
   };
 
-  const addFiles = (selected: FileList | null) => {
+  const addFiles = (selected: FileList | File[] | null) => {
     if (!selected?.length) return;
     const incoming = Array.from(selected);
     setFiles((current) => {
@@ -446,6 +447,10 @@ export function IntegrationsPage() {
             aria-label={`选择${provider.name}资料文件`}
             onChange={(event) => addFiles(event.target.files)}
           />
+          <div className="integration-wechat-row">
+            <WechatPickButton disabled={importing} title="从微信文件传输助手选择需要归档的影像或资料照片" onPick={addFiles} />
+            <span>也可从微信文件传输助手接收手机拍的照片后归档。</span>
+          </div>
 
           {files.length > 0 && <div className="integration-file-list">
             {files.map((file, index) => <div key={`${file.name}:${file.size}:${index}`}>

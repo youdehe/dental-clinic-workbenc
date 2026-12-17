@@ -9,13 +9,14 @@ import {
   TREATMENT_CATEGORY_NAME,
 } from '@/domain/treatmentCatalog';
 import { DEFAULT_MATERIAL_CATALOG } from '@/domain/materialCatalogSeed';
-import { DEFAULT_CONSENT_TEMPLATES } from './defaultConsentTemplates';
+import { DEFAULT_CONSENT_TEMPLATES, RETIRED_CONSENT_PHRASES } from './defaultConsentTemplates';
 import { DEFAULT_LAB_PROJECTS } from '@/domain/labProject';
 import { CHARGE_CATALOG_20261214 } from '@/domain/chargeCatalog20261214';
 import { CHARGE_PRICE_BOOK, CHARGE_PRICE_BOOK_FILE_HASH, CHARGE_PRICE_BOOK_VERSION, type ChargePriceBookEntry } from '@/domain/chargePriceBook20261214';
 import type { ChargeItemKind } from '@/domain/types';
 import { suggestChargeKind } from '@/domain/chargeKindRules';
 import { ensureLegacyRegionalPrices } from '@/services/technicalPriceRegionService';
+import { queueUpsert } from '@/services/repository';
 
 const USERS: Array<Pick<User, 'id' | 'name' | 'role' | 'title' | 'initials' | 'color'>> = [
   { id: 'user-dentist', name: '林医生', role: 'DENTIST', title: '主治医师 · 牙周', initials: '林', color: '#2f6fed' },
@@ -76,7 +77,7 @@ export async function ensureSeedData(): Promise<void> {
     const timestamp = nowIso();
     await db.transaction('rw', [db.consentTemplates, db.meta], async () => {
       if (missingConsents.length) {
-        await db.consentTemplates.bulkAdd(missingConsents.map(({ confidence: _confidence, sortPage: _sortPage, ...item }) => ({
+        await db.consentTemplates.bulkAdd(missingConsents.map(({ sortPage: _sortPage, ...item }) => ({
           ...item,
           id: `consent-default-${item.defaultKey}`,
           tenantId: TENANT_ID,
@@ -87,6 +88,56 @@ export async function ensureSeedData(): Promise<void> {
         })));
       }
       await db.meta.put({ key: consentSeedKey, value: timestamp });
+      // 全新安装直接写入的就是校订版，无需再次升级或生成同步任务。
+      if (existingConsentKeys.size === 0) {
+        await db.meta.put({ key: 'consent.defaults.corrected.20261216', value: timestamp });
+      }
+    });
+  }
+  // 2026-12-16 原图校订：仅升级从未编辑、从未启用的系统原始 OCR 草稿。
+  const correctionKey = 'consent.defaults.corrected.20261216';
+  if (!(await db.meta.get(correctionKey))) {
+    const defaults = new Map(DEFAULT_CONSENT_TEMPLATES.map((item) => [item.defaultKey, item]));
+    const existing = await db.consentTemplates.toArray();
+    await db.transaction('rw', [db.consentTemplates, db.outbox, db.meta], async () => {
+      for (const item of existing) {
+        const corrected = item.defaultKey ? defaults.get(item.defaultKey) : undefined;
+        if (!corrected || item.syncVersion !== 1 || item.reviewStatus !== 'DRAFT' || item.active) continue;
+        const { sortPage: _sortPage, ...values } = corrected;
+        const updated = {
+          ...item,
+          ...values,
+          updatedAt: nowIso(),
+          syncVersion: item.syncVersion + 1,
+        };
+        await db.consentTemplates.put(updated);
+        await queueUpsert('ConsentTemplate', updated);
+      }
+      await db.meta.put({ key: correctionKey, value: nowIso() });
+    });
+  }
+  // 2026-12-16 二次校订：上一版把内部编辑说明写进了患者正文，此处一次性清理。
+  // 仅刷新仍未复核、未启用且含这些说明的系统草稿；门诊自行改过的文本不含这些说明，保持原样。
+  const editorialCleanupKey = 'consent.defaults.editorialCleanup.20261216';
+  if (!(await db.meta.get(editorialCleanupKey))) {
+    const defaults = new Map(DEFAULT_CONSENT_TEMPLATES.map((item) => [item.defaultKey, item]));
+    const existing = await db.consentTemplates.toArray();
+    await db.transaction('rw', [db.consentTemplates, db.outbox, db.meta], async () => {
+      for (const item of existing) {
+        const corrected = item.defaultKey ? defaults.get(item.defaultKey) : undefined;
+        if (!corrected || item.reviewStatus !== 'DRAFT' || item.active) continue;
+        if (!RETIRED_CONSENT_PHRASES.some((phrase) => item.content.includes(phrase))) continue;
+        const { sortPage: _sortPage, ...values } = corrected;
+        const updated = {
+          ...item,
+          ...values,
+          updatedAt: nowIso(),
+          syncVersion: item.syncVersion + 1,
+        };
+        await db.consentTemplates.put(updated);
+        await queueUpsert('ConsentTemplate', updated);
+      }
+      await db.meta.put({ key: editorialCleanupKey, value: nowIso() });
     });
   }
   const meta = await db.meta.get('initialized');

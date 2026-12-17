@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { FolderOpen, FileText, UploadCloud } from 'lucide-react';
+import { FolderOpen, FileText, UploadCloud, Images } from 'lucide-react';
 import { db } from '@/data/db';
 import { ASSET_CATEGORY } from '@/domain/labels';
 import type { AssetCategory, ClinicalAsset, Encounter } from '@/domain/types';
@@ -11,6 +11,7 @@ import { Button, Field, Modal, Notice, useToast } from '@/components/ui';
 import { PatientSelect } from '@/components/PatientSelect';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { detectDicomSelection, detectModelSelection, detectVendorScanSelection, packageDicomFiles, packageModelFiles, packageVendorScanFiles } from '@/services/scanArchiveService';
+import { openWechatPicker, closeWechatPicker } from '@/services/wechatPickerBus';
 
 const IMPORT_FILE_ACCEPT = 'image/*,.pdf,.dcm,.dicom,.ima,.stl,.ply,.obj,.glb,.gltf,.beb,.zip';
 
@@ -40,6 +41,7 @@ export function AssetUploadModal({ open, onClose, presetPatientId, presetEncount
   const [uploading, setUploading] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
+  // 复用全局微信选择器：同一个内嵌页面，登录一次后无需重复扫码。
 
   const encounters = useLiveQuery<Encounter[]>(async () => (patientId ? db.encounters.where('patientId').equals(patientId).toArray() : []), [patientId]) ?? [];
 
@@ -158,7 +160,12 @@ export function AssetUploadModal({ open, onClose, presetPatientId, presetEncount
           </div>
           <div className="dicom-folder-picker">
             <Button size="sm" icon={<FolderOpen size={13} />} onClick={() => folderInput.current?.click()}>选择 DICOM 序列 / 口扫工程文件夹</Button>
-            <span>适用于设备导出的整个序列或口扫工程目录，选择后自动识别并合并归档；请勿混入患者其他无关资料。</span>
+            <Button size="sm" variant="ghost" icon={<Images size={13} />} onClick={() => openWechatPicker(async (picked) => {
+              // 先加入待导入列表，点“开始导入”并成功归档后才移走微信原文件。
+              await selectFiles([...files, ...picked]);
+              closeWechatPicker();
+            })}>微信选图</Button>
+            <span>适用于设备导出的整个序列或口扫工程目录，选择后自动识别并合并归档；微信图片导入成功后原文件会移入回收站。</span>
           </div>
           {files.length > 0 && <div className="selected-files">{files.slice(0, 100).map((file, index) => <div key={`${file.webkitRelativePath || file.name}-${file.size}-${index}`}><FileText size={14} /><span title={file.webkitRelativePath || file.name}>{file.webkitRelativePath || file.name}</span><small>{formatBytes(file.size)}</small><button type="button" aria-label={`移除 ${file.name}`} disabled={uploading} onClick={() => removeFile(index)}>×</button></div>)}{files.length > 100 && <small>另有 {files.length - 100} 个文件，将作为同一个 DICOM 序列整理。</small>}</div>}
         </div>

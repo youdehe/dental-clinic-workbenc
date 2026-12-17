@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -89,6 +89,7 @@ export function TodayPage() {
   const [keyword, setKeyword] = useState('');
   const [updatingId, setUpdatingId] = useState('');
   const [cancelTarget, setCancelTarget] = useState<Encounter | null>(null);
+  const [focusedVisitId, setFocusedVisitId] = useState<string | null>(null);
   const [pricing, setPricing] = useState<{ encounter: Encounter; mode: 'TREAT' | 'CHARGE' } | null>(null);
   const [checkoutBillId, setCheckoutBillId] = useState<string | null>(null);
   const [bookingDraft, setBookingDraft] = useState<{ patientId?: string; dentistId?: string } | null>(null);
@@ -242,6 +243,19 @@ export function TodayPage() {
     }
   };
   const filteredVisits = visitBase.filter((encounter) => matchesVisitStatus(encounter, visitStatus));
+  const focusedVisit = focusedVisitId ? filteredVisits.find((item) => item.id === focusedVisitId) ?? null : null;
+  // 被点击的患者置顶放大展示，其余患者仍按原表格顺序缩小展示。
+  const listedVisits = focusedVisit ? filteredVisits.filter((item) => item.id !== focusedVisit.id) : filteredVisits;
+  /** 进入页面时默认展开第一位待接诊患者，一上来就是放大接诊视图；点“收起”后不再自动展开。 */
+  const autoFocusDone = useRef(false);
+  useEffect(() => {
+    if (autoFocusDone.current || !filteredVisits.length) return;
+    autoFocusDone.current = true;
+    // 优先展开已到院、还没完成的患者，其次取第一条未完成的记录。
+    const pending = filteredVisits.find((item) => hasArrived(item) && item.status !== 'COMPLETED' && item.status !== 'CANCELLED' && !item.leftAt)
+      ?? filteredVisits.find((item) => item.status !== 'COMPLETED' && item.status !== 'CANCELLED' && !item.leftAt);
+    setFocusedVisitId((pending ?? filteredVisits[0]).id);
+  }, [filteredVisits]);
   const visitStatusCounts = Object.fromEntries(
     VISIT_FILTERS.map((filter) => [filter.key, visitBase.filter((encounter) => matchesVisitStatus(encounter, filter.key)).length]),
   ) as Record<VisitFilter, number>;
@@ -697,13 +711,82 @@ export function TodayPage() {
 
             {!rangeValid && <div className="replica-range-error">开始日期不能晚于结束日期，请调整日期范围。</div>}
             <div className="replica-table-scroll">
-              <table className="replica-table replica-visits-table">
+              <table className={`replica-table replica-visits-table${focusedVisit ? ' is-simplified' : ''}`}>
                 <thead><tr>
-                  <th>患者姓名</th><th>病历号</th><th>手机号</th><th>就诊类型</th><th>预约项目</th><th>预约时间</th><th>医生</th><th>预约备注</th><th>就诊状态</th>
-                  <th>到达</th><th>挂号</th><th>处置</th><th>收费</th><th>病历</th><th>预约</th><th>完成</th><th>离店</th><th>删除</th>
+                  <th>患者姓名</th><th className="visit-col-optional">病历号</th><th className="visit-col-optional">手机号</th><th className="visit-col-optional">就诊类型</th><th>预约项目</th><th>预约时间</th><th>医生</th><th>预约备注</th><th>就诊状态</th>
+                  {/* 有患者被放大时，下方列表只作信息对照，流程操作统一在上方放大卡片里完成。 */}
+                  {!focusedVisit && <><th>到达</th><th>挂号</th><th>处置</th><th>收费</th><th>病历</th><th>预约</th><th>完成</th><th>离店</th><th>删除</th></>}
                 </tr></thead>
                 <tbody>
-                  {filteredVisits.map((encounter) => {
+                  {focusedVisit && (() => {
+                    const patient = patientMap.get(focusedVisit.patientId);
+                    const financial = getEncounterFinancialSummary(financialIndex, focusedVisit);
+                    const recorded = recordEncounterIds.has(focusedVisit.id);
+                    const cancelled = focusedVisit.status === 'CANCELLED';
+                    const completed = focusedVisit.status === 'COMPLETED';
+                    const arrived = !!focusedVisit.arrivedAt || hasArrived(focusedVisit);
+                    const registered = !!focusedVisit.registeredAt;
+                    const focusBusy = updatingId === focusedVisit.id;
+                    return (
+                      <tr className="visit-focus-row">
+                        <td colSpan={6}>
+                          <div className="visit-focus-card">
+                            <div className="visit-focus-main">
+                              <span className="visit-focus-flag">当前接诊</span>
+                              {patient && (patient.avatar || patient.gender === 'FEMALE' || patient.gender === 'MALE') ? (
+                                <img className="visit-focus-avatar" src={patient.avatar || (patient.gender === 'FEMALE' ? femaleAvatar : maleAvatar)} alt="" />
+                              ) : (
+                                <span className={`visit-focus-avatar visit-focus-avatar-text ${patient?.gender === 'FEMALE' ? 'female' : ''}`}>{patient?.name?.slice(-1) ?? '?'}</span>
+                              )}
+                              <div className="visit-focus-identity">
+                                <button type="button" className="visit-focus-name" onClick={() => navigate(`/patients/${focusedVisit.patientId}`)} title="查看患者档案">
+                                  {patient?.name ?? '未知患者'}
+                                </button>
+                                <span className="visit-focus-sub">
+                                  <em>{patient?.chartNo ?? '—'}</em><i>·</i>
+                                  <em>{patient?.phone || '未登记手机'}</em><i>·</i>
+                                  <em>{VISIT_TYPE_LABELS[focusedVisit.visitType]}</em>
+                                </span>
+                                <span className="visit-focus-tags">
+                                  {cancelled && <em className="is-muted">已取消</em>}
+                                  {!cancelled && completed && <em className="is-done">已完成</em>}
+                                  {!cancelled && !completed && <em className="is-info">{arrived ? '已到院' : '待到达'}</em>}
+                                  {recorded ? <em className="is-done">病历已写</em> : <em className="is-pending">病历待写</em>}
+                                  {financial.outstandingFen > 0 && <em className="is-danger">欠费 {formatMoneyFen(financial.outstandingFen)} 元</em>}
+                                </span>
+                              </div>
+                              <dl className="visit-focus-meta">
+                                <div><dt>预约项目</dt><dd title={focusedVisit.treatmentTags?.join('、') || focusedVisit.chiefComplaint || ''}>{focusedVisit.treatmentTags?.join('、') || focusedVisit.chiefComplaint || '未填写'}</dd></div>
+                                <div><dt>预约时间</dt><dd>{appointmentPeriod(focusedVisit)}</dd></div>
+                                <div><dt>医生</dt><dd>{userMap.get(focusedVisit.dentistId) || '未指定'}</dd></div>
+                                <div><dt>备注</dt><dd title={focusedVisit.notes || ''}>{focusedVisit.notes || '—'}</dd></div>
+                              </dl>
+                            </div>
+                            <div className="visit-focus-actions">
+                              <Button size="sm" variant={arrived ? 'secondary' : 'primary'} disabled={focusBusy} title={arrived ? '撤销到达登记' : '登记到院，进入待接诊'} onClick={() => {
+                                if (cancelled) { toast('该就诊已取消，不能登记到达', 'info'); return; }
+                                if (arrived) undoStep(focusedVisit, 'ARRIVED');
+                                else updateStatus(focusedVisit, 'ARRIVED');
+                              }}>{arrived ? '撤销到达' : '到达'}</Button>
+                              <Button size="sm" variant="secondary" disabled={focusBusy} title={registered ? '撤销挂号' : '挂号并进入接诊队列'} onClick={() => {
+                                if (cancelled) { toast('该就诊已取消，不能挂号', 'info'); return; }
+                                if (registered) undoStep(focusedVisit, 'REGISTERED');
+                                else markRegistration(focusedVisit);
+                              }}>{registered ? '撤销挂号' : '挂号'}</Button>
+                              <Button size="sm" variant="primary" onClick={() => {
+                                if (cancelled) { toast('该就诊已取消，不能书写病历', 'info'); return; }
+                                setRecordEncounter(focusedVisit);
+                              }}>{recorded ? '修改病历' : '写病历'}</Button>
+                              <Button size="sm" variant="secondary" onClick={() => setPricing({ encounter: focusedVisit, mode: 'TREAT' })}>处置与收费</Button>
+                              <Button size="sm" variant="secondary" onClick={() => openPayment(focusedVisit, financial.paid)}>{financial.outstandingFen > 0 ? '继续收款' : '收款'}</Button>
+                              <button type="button" className="visit-focus-collapse" onClick={() => setFocusedVisitId(null)}>收起</button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })()}
+                  {listedVisits.map((encounter) => {
                     const patient = patientMap.get(encounter.patientId);
                     const arrived = !!encounter.arrivedAt || hasArrived(encounter);
                     const registered = !!encounter.registeredAt;
@@ -739,7 +822,10 @@ export function TodayPage() {
                               : arrived ? 'arrived' : 'booked';
                     const busy = updatingId === encounter.id;
                     return (
-                      <tr key={encounter.id} className={cancelled ? 'cancelled-row' : ''}>
+                      <tr key={encounter.id} className={`${cancelled ? 'cancelled-row' : ''} visit-row-clickable`.trim()} onClick={(event) => {
+                        if ((event.target as HTMLElement).closest('button, a, input, select')) return;
+                        setFocusedVisitId(encounter.id);
+                      }} title="点击该行，置顶放大查看并快速书写病历">
                         <td className="replica-patient-cell">
                           <div className="replica-patient-inner">
                           {patient && (patient.avatar || patient.gender === 'FEMALE' || patient.gender === 'MALE') ? (
@@ -757,14 +843,15 @@ export function TodayPage() {
                           {patient?.tags.includes('演示数据') && <em className="demo-flag">演示</em>}
                           </div>
                         </td>
-                        <td className="mono-cell">{patient?.chartNo ?? '—'}</td>
-                        <td className="replica-phone-cell">{patient?.phone || '—'}</td>
-                        <td><span className={`replica-visit-type visit-${encounter.visitType.toLowerCase()}`}>{VISIT_TYPE_LABELS[encounter.visitType]}</span></td>
+                        <td className="mono-cell visit-col-optional">{patient?.chartNo ?? '—'}</td>
+                        <td className="replica-phone-cell visit-col-optional">{patient?.phone || '—'}</td>
+                        <td className="visit-col-optional"><span className={`replica-visit-type visit-${encounter.visitType.toLowerCase()}`}>{VISIT_TYPE_LABELS[encounter.visitType]}</span></td>
                         <td><span className="replica-project" title={encounter.treatmentTags?.join('、') || encounter.chiefComplaint || '未填写预约项目'}>{encounter.treatmentTags?.join('、') || encounter.chiefComplaint || '—'}</span></td>
                         <td className="replica-time-cell">{appointmentPeriod(encounter)}</td>
                         <td>{userMap.get(encounter.dentistId) || '—'}</td>
                         <td><span className="replica-note-cell" title={encounter.notes || ''}>{encounter.notes || '—'}</span></td>
                         <td><span className={`replica-status-text status-${statusTone}`}>{statusLabel}</span></td>
+                        {!focusedVisit && <>
                         <td className="flow-cell"><FlowDot label={arrived ? '撤销到达' : '到达'} done={arrived} disabled={busy} onClick={() => cancelled ? toast('该就诊已取消，不能撤销到达', 'info') : arrived ? undoStep(encounter, 'ARRIVED') : updateStatus(encounter, 'ARRIVED')} /></td>
                         <td className="flow-cell"><FlowDot label={registered ? '撤销挂号' : '挂号'} done={registered} current={arrived && !registered} disabled={busy} onClick={() => cancelled ? toast('该就诊已取消，不能撤销挂号', 'info') : registered ? undoStep(encounter, 'REGISTERED') : markRegistration(encounter)} /></td>
                         <td className="flow-cell"><FlowDot label={treated ? '已处置，查看患者处置记录' : '开始处置 / 划价'} done={treated} current={treating} disabled={busy} onClick={() => {
@@ -784,16 +871,17 @@ export function TodayPage() {
                         <td className="flow-cell" onClick={(event) => event.stopPropagation()}><FlowDot label={completed ? '撤销完成' : !encounter.treatment?.trim() && !financial.hasReceivable ? '请先开具并保存处置项目，再完成本次就诊' : '完成本次就诊'} done={completed} current={treating && (!!encounter.treatment?.trim() || financial.hasReceivable)} disabled={busy || (!completed && arrived && !encounter.treatment?.trim() && !financial.hasReceivable)} onClick={() => cancelled ? toast('该就诊已取消，不能撤销完成', 'info') : completed ? undoStep(encounter, 'COMPLETED') : !arrived ? toast('请先登记到达，再完成本次就诊', 'info') : updateStatus(encounter, 'COMPLETED')} /></td>
                         <td className="flow-cell"><FlowDot label={left ? '撤销离店' : '登记离店'} done={left} current={completed && !left} disabled={busy} onClick={() => cancelled ? toast('该就诊已取消，不能撤销离店', 'info') : left ? undoStep(encounter, 'LEFT') : markLeft(encounter)} /></td>
                         <td className="flow-cell delete-cell"><button type="button" aria-label="取消就诊" title={completed || cancelled ? '已完成或已取消的记录保留审计，不可再取消' : '取消就诊（保留记录）'} onClick={(event) => { event.stopPropagation(); if (completed || cancelled) { toast('已完成或已取消的记录保留审计，不能取消', 'info'); return; } setCancelTarget(encounter); }}><X size={14} strokeWidth={1.8} /></button></td>
+                        </>}
                       </tr>
                     );
                   })}
-                  {!filteredVisits.length && <tr><td colSpan={18}>
+                  {!filteredVisits.length && <tr><td colSpan={focusedVisit ? 6 : 18}>
                     <EmptyState compact icon={<CalendarDays size={25} />} title={visitBase.length ? '当前筛选条件下没有就诊记录' : '这个日期范围还没有就诊安排'} description={patients.length === 0 ? '可先建立患者档案，或载入明确标识的演示病例。' : '可调整日期、医生或就诊类型。'} action={patients.length === 0 ? <Button size="sm" onClick={loadDemo}>载入演示病例</Button> : <Button size="sm" variant="primary" onClick={() => navigate('/appointments?new=1')}>创建预约</Button>} />
                   </td></tr>}
                 </tbody>
               </table>
             </div>
-            <div className="replica-table-footer"><span>当前显示 <strong>{filteredVisits.length}</strong> / {visitBase.length} 条记录</span><span>点击患者姓名查看档案；使用右侧流程按钮处理本次就诊，病历请点击“病历”列的加号或勾选图标</span></div>
+            <div className="replica-table-footer"><span>当前显示 <strong>{filteredVisits.length}</strong> / {visitBase.length} 条记录</span><span>{focusedVisit ? '放大卡片里可完成到达、挂号、写病历与处置收费；点“收起”恢复完整流程列' : '点击患者行可置顶放大，在放大卡片里完成到达、挂号、写病历与处置收费'}</span></div>
           </> : <>
             <div className="follow-overview-grid" aria-label="回访状态概览">
               {([
@@ -915,6 +1003,7 @@ export function TodayPage() {
         encounter={recordEncounter}
         patient={recordEncounter ? patientMap.get(recordEncounter.patientId) : undefined}
         onClose={() => setRecordEncounter(null)}
+        onRequestTreatment={(saved) => setPricing({ encounter: saved, mode: 'TREAT' })}
       />
     </div>
   );

@@ -21,13 +21,14 @@ const STATUS_OPTIONS: Array<{ value: TreatmentStatusFilter; label: string }> = [
 ];
 
 export function TreatmentRecordPanel({
-  encounters, receivables, users, onAdd, onPriceEncounter, onCheckout, onViewDetail,
+  encounters, receivables, users, onAdd, onPriceEncounter, onPriceCharge, onCheckout, onViewDetail,
 }: {
   encounters: Encounter[];
   receivables: Receivable[];
   users: User[];
   onAdd: () => void;
   onPriceEncounter: (encounter: Encounter) => void;
+  onPriceCharge: (encounter: Encounter) => void;
   onCheckout: (receivableId: string) => void;
   onViewDetail: (encounterId: string) => void;
 }) {
@@ -118,6 +119,11 @@ export function TreatmentRecordPanel({
             <div className="treatment-group-actions">
               <button type="button" onClick={() => onViewDetail(group.encounter.id)}>查看</button>
               <button type="button" onClick={() => onPriceEncounter(group.encounter)}>处置</button>
+              {group.receivableIds.length === 0 && <button
+                type="button"
+                className="primary"
+                onClick={() => onPriceCharge(group.encounter)}
+              >{group.hasDraft ? '生成账单' : '划价收费'}</button>}
               {group.receivableIds.length > 0 && group.outstandingFen !== 0 && <button
                 type="button"
                 className="primary"

@@ -16,6 +16,7 @@ import {
 import { Badge, Button, Field, Modal, Notice, useToast } from '@/components/ui';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { PatientSelect } from '@/components/PatientSelect';
+import { WechatPickButton } from '@/components/WechatPickButton';
 
 export function LocalImagingImportModal({ open, provider, onClose, onDone }: {
   open: boolean;
@@ -139,6 +140,7 @@ export function LocalImagingImportModal({ open, provider, onClose, onDone }: {
     <div className="local-imaging-actions">
       <Button icon={<FolderOpen size={15} />} loading={scanning} onClick={() => fileRef.current?.click()}>选择影像文件</Button>
       <Button icon={<FolderSearch size={15} />} disabled={scanning} onClick={() => folderRef.current?.click()}>选择整个导出目录</Button>
+      <WechatPickButton size="md" variant="primary" disabled={scanning} title="从微信文件传输助手选择影像照片并识别归档" onPick={addFiles} />
       <span>文件只在本机浏览器中解析和保存，不上传到第三方。</span>
     </div>
 

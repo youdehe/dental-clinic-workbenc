@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeftRight, CalendarDays, Camera, Check, CheckCircle2, ChevronRight, ClipboardList,
-  Download, Eye, FileText, FolderOpen, History, Images, Printer, Search, ShieldCheck,
+  Download, Eye, FileText, FolderOpen, History, Images, Presentation, Printer, Search, ShieldCheck,
   Stethoscope, UserRound, XCircle,
 } from 'lucide-react';
 import { db } from '@/data/db';
@@ -21,6 +21,7 @@ import {
 import { Badge, Button, Card, EmptyState, Notice, PageHeader, useToast } from '@/components/ui';
 import { AssetViewer } from '@/components/AssetViewer';
 import { AssetPreviewModal } from '@/components/AssetPreviewModal';
+import { CaseDeckModal } from '@/components/CaseDeckModal';
 
 export function CasePresentationPage() {
   const navigate = useNavigate();
@@ -43,6 +44,7 @@ export function CasePresentationPage() {
   const [rightAssetId, setRightAssetId] = useState('');
   const [previewAsset, setPreviewAsset] = useState<ClinicalAsset>();
   const [exporting, setExporting] = useState(false);
+  const [deckOpen, setDeckOpen] = useState(false);
   const patientsVersion = useLiveQuery(() => db.encounters.count(), [], 0);
   const assetsVersion = useLiveQuery(() => db.assets.count(), [], 0);
   const caseList = useLiveQuery(() => listCasePatients({ encounters: canViewEncounters, assets: canViewAssets }), [patientsVersion, assetsVersion, canViewEncounters, canViewAssets], []);
@@ -120,12 +122,14 @@ export function CasePresentationPage() {
   const rightAsset = data?.assets.find((asset) => asset.id === rightAssetId);
 
   return <div className="management-page case-presentation-page">
-    <PageHeader title="病例展示与核对" description="选择真实病例，集中核对治疗经过、每次就诊、病历记录与不同日期的影像资料。空白项仅表示尚未登记或当前权限不可见，不作为疗效判断。"
+    <PageHeader title="病例展示与核对" description="选择真实病例，集中核对治疗经过、每次就诊、病历记录与不同日期的影像资料；也可按诊疗主题生成可直接修改的演讲 PPT。空白项仅表示尚未登记或当前权限不可见，不作为疗效判断。"
       actions={<div className="page-header-actions">
         <Button icon={<Download size={15} />} loading={exporting} disabled={!data || !canExport} title={!canExport ? '当前角色没有病例摘要导出权限' : undefined} onClick={() => void exportSummary(false)}>导出摘要</Button>
-        <Button variant="primary" icon={<Printer size={15} />} loading={exporting} disabled={!data || !canExport} onClick={() => void exportSummary(true)}>打印核对单</Button>
+        <Button icon={<Printer size={15} />} loading={exporting} disabled={!data || !canExport} onClick={() => void exportSummary(true)}>打印核对单</Button>
+        <Button variant="primary" icon={<Presentation size={15} />} onClick={() => setDeckOpen(true)}>生成演讲 PPT</Button>
       </div>}
     />
+    <CaseDeckModal open={deckOpen} onClose={() => setDeckOpen(false)} initialPatientId={selectedId} canExport={canExport} />
     {(!canViewEncounters || !canViewAssets) && <Notice tone="orange">
       当前权限将隐藏部分内容：{!canViewEncounters ? '就诊与治疗记录不可见；' : ''}{!canViewAssets ? '影像与照片不可见；' : ''}页面不会越权读取或展示这些模块的数据。
     </Notice>}

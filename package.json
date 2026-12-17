@@ -1,7 +1,7 @@
 {
   "name": "clinic-workstation",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.3",
   "type": "module",
   "description": "口腔门诊临床协作工作台：患者、就诊、牙周、影像资料与报告，本地优先存储。",
   "main": "electron/main.cjs",
@@ -42,8 +42,9 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
       "allowElevation": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
@@ -64,6 +65,7 @@
     "fflate": "^0.8.2",
     "lucide-react": "^0.468.0",
     "pdfjs-dist": "^4.10.38",
+    "pptxgenjs": "^4.0.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-grid-layout": "^1.5.2",

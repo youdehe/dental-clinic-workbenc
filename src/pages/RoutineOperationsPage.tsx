@@ -8,6 +8,7 @@ import {
 import { db } from '@/data/db';
 import { useSession } from '@/services/session';
 import { Badge, Button, Card, EmptyState, Field, Modal, Notice, PageHeader, TableEmpty, useToast } from '@/components/ui';
+import { WechatPickButton } from '@/components/WechatPickButton';
 import {
   ROUTINE_CATEGORY_LABELS, ROUTINE_FREQUENCY_LABELS,
   type RoutineCategory, type RoutineFrequency, type RoutineTask, type RoutineTaskTemplate, type RoutineTraining,
@@ -277,7 +278,12 @@ function TaskCompletionModal({ task, users, userName, onClose, onSaved, onOpenDi
         </div>
       </Field>}
       {task.disinfectionLink && !disinfectionLink && <Notice tone="gray">上次关联：{task.disinfectionLink.label}。当前记录可能已删除；本次保存可重新选择。</Notice>}
-      <Field label="凭证附件" className="span-2" hint="单个文件不超过 20 MB；照片、PDF、表格均可，随本地备份保存。"><input className="input" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></Field>
+      <Field label="凭证附件" className="span-2" hint="单个文件不超过 20 MB；照片、PDF、表格均可，随本地备份保存。">
+        <div className="routine-file-actions">
+          <input className="input" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+          <WechatPickButton onPick={(picked) => setFiles((current) => [...current, ...picked])} />
+        </div>
+      </Field>
     </div>
     {!!files.length && <div className="routine-file-list">{files.map((file) => <span key={`${file.name}-${file.size}`}><Paperclip size={12} />{file.name}</span>)}</div>}
     <div className="cell-secondary routine-modal-foot">当前登录人：{users.find((user) => user.id === currentUser?.id)?.name ?? '—'}。保存后仍可通过“重开”填写更正原因，原审计记录保留。</div>
@@ -417,7 +423,12 @@ function CompleteTrainingModal({ training, onClose, onSaved }: { training?: Rout
       <Field label="证书编号（如有）"><input className="input" value={certificateNo} onChange={(event) => setCertificateNo(event.target.value)} /></Field>
       <Field label="考核 / 培训结果" className="span-2"><textarea className="textarea" rows={3} value={result} onChange={(event) => setResult(event.target.value)} placeholder="记录签到、考核成绩、是否需补训等" /></Field>
       <Field label="下次复训日期"><input className="input" type="date" value={nextDueDate} onChange={(event) => setNextDueDate(event.target.value)} /></Field>
-      <Field label="签到 / 考核 / 证书附件"><input className="input" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></Field>
+      <Field label="签到 / 考核 / 证书附件">
+        <div className="routine-file-actions">
+          <input className="input" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} />
+          <WechatPickButton onPick={(picked) => setFiles((current) => [...current, ...picked])} />
+        </div>
+      </Field>
     </div>
   </Modal>;
 }

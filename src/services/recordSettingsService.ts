@@ -436,6 +436,72 @@ export async function saveConsentTemplate(input: ConsentTemplateInput, actorId: 
   });
 }
 
+/**
+ * 同一分类只保留一份默认同意书：设为默认时自动取消同分类的其他默认，取消则直接清除。
+ * 仅调整默认标记，不改正文、复核状态和启用状态。
+ */
+export async function setConsentCategoryDefault(templateId: string, categoryDefault: boolean, actorId: string) {
+  await assertAdmin(actorId);
+  const target = await db.consentTemplates.get(templateId);
+  if (!target) throw new BusinessError('CONSENT_NOT_FOUND', '该同意书已被删除，请刷新后重试。');
+  return db.transaction('rw', [db.consentTemplates, db.outbox, db.auditEvents], async () => {
+    const timestamp = nowIso();
+    const sameCategory = await db.consentTemplates.where('category').equals(target.category).toArray();
+    let changed = 0;
+    for (const before of sameCategory) {
+      const want = before.id === target.id ? categoryDefault : false;
+      if (!!before.categoryDefault === want) continue;
+      const after: ConsentTemplate = {
+        ...before, categoryDefault: want, updatedAt: timestamp, syncVersion: before.syncVersion + 1,
+      };
+      await db.consentTemplates.put(after);
+      await queueUpsert('ConsentTemplate', after);
+      await recordAudit({
+        actorId, action: 'UPDATE', entityType: 'ConsentTemplate', entityId: before.id,
+        summary: want ? `将知情同意书「${before.name}」设为「${before.category}」分类默认` : `取消知情同意书「${before.name}」的分类默认`,
+        before, after,
+      });
+      changed += 1;
+    }
+    return { changed };
+  });
+}
+
+export type ConsentBatchStatusAction = 'REVIEW_ENABLE' | 'ENABLE' | 'DISABLE';
+/** 批量变更仅处理复核/启停状态，不修改正文；所有条目在同一事务内写入并逐份审计。 */
+export async function batchUpdateConsentStatus(ids: string[], action: ConsentBatchStatusAction, actorId: string) {
+  await assertAdmin(actorId);
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) throw new BusinessError('CONSENT_BATCH_EMPTY', '请先选择需要操作的同意书。');
+  return db.transaction('rw', [db.consentTemplates, db.outbox, db.auditEvents], async () => {
+    const selected = await db.consentTemplates.bulkGet(uniqueIds);
+    if (selected.some((item) => !item)) throw new BusinessError('CONSENT_BATCH_NOT_FOUND', '部分同意书已被删除，请刷新后重新选择。');
+    const items = selected as ConsentTemplate[];
+    if (action === 'ENABLE' && items.some((item) => item.reviewStatus === 'DRAFT')) {
+      throw new BusinessError('CONSENT_BATCH_REVIEW_REQUIRED', '所选内容包含待复核草稿，不能绕过复核直接启用。');
+    }
+    const timestamp = nowIso();
+    let changed = 0;
+    for (const before of items) {
+      const reviewStatus = action === 'REVIEW_ENABLE' ? 'REVIEWED' : before.reviewStatus;
+      const active = action === 'DISABLE' ? false : action === 'ENABLE' || action === 'REVIEW_ENABLE' ? true : before.active;
+      if (before.reviewStatus === reviewStatus && before.active === active) continue;
+      const after: ConsentTemplate = {
+        ...before, reviewStatus, active, updatedAt: timestamp, syncVersion: before.syncVersion + 1,
+      };
+      await db.consentTemplates.put(after);
+      await queueUpsert('ConsentTemplate', after);
+      await recordAudit({
+        actorId, action: 'UPDATE', entityType: 'ConsentTemplate', entityId: before.id,
+        summary: `${action === 'REVIEW_ENABLE' ? '批量复核并启用' : action === 'ENABLE' ? '批量启用' : '批量停用'}知情同意书「${before.name}」`,
+        before, after,
+      });
+      changed += 1;
+    }
+    return { selected: items.length, changed };
+  });
+}
+
 export async function saveRecordFieldSettings(rules: FieldRulesByVisitType, actorId: string) {
   await assertAdmin(actorId);
   for (const visitType of RECORD_FIELD_VISIT_TYPES) {

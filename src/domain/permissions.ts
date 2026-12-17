@@ -146,7 +146,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   moduleDefinition('module.chargeSettings', '设置 · 收费项目'),
   moduleDefinition('module.memberSettings', '设置 · 会员管理'),
   moduleDefinition('module.recordSettings', '设置 · 病历设置'),
-  moduleDefinition('module.casePresentation', '设置 · 病例展示', '只读汇总患者治疗、就诊、病历与影像；仍受患者、就诊和影像模块权限限制。'),
+  moduleDefinition('module.casePresentation', '患者与就诊 · 病例展示', '只读汇总患者治疗、就诊、病历与影像；仍受患者、就诊和影像模块权限限制。'),
   moduleDefinition('module.consentSettings', '设置 · 知情同意书'),
   moduleDefinition('module.tagSettings', '设置 · 标签管理'),
   moduleDefinition('module.integrationSettings', '设置 · 模块与集成'),

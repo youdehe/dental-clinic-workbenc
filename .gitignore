@@ -11,6 +11,7 @@ test-results/
 *.clinicbak
 *.zip
 *.tsbuildinfo
+.tmp/
 
 # 第三方产品截图与含竞品调研的内部文档不进入公开仓库，仅保留在门诊本地
 assets/periodontal-chart-reference.png

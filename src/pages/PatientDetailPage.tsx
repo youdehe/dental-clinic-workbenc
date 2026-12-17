@@ -1073,6 +1073,7 @@ export function PatientDetailPage() {
               users={users}
               onAdd={() => openPricing()}
               onPriceEncounter={(encounter) => openPricing(encounter, 'TREAT')}
+              onPriceCharge={(encounter) => openPricing(encounter, 'CHARGE')}
               onCheckout={(billId) => setCheckoutBillId(billId)}
               onViewDetail={(encounterId) => setTreatmentDetailId(encounterId)}
             />

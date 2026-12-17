@@ -15,6 +15,7 @@ import { recognizeLabPriceImage } from '@/services/labPriceVisionService';
 import { createProjectMatcher, matchLabProject } from '@/domain/labProject';
 import { formatMoneyFen, parseAmountToFen } from '@/services/financeService';
 import { formatDate } from '@/services/id';
+import { WechatPickButton } from '@/components/WechatPickButton';
 
 type StatusFilter = 'ALL' | 'ACTIVE' | 'INACTIVE';
 
@@ -397,6 +398,7 @@ function LabPriceModal({ factory, onClose }: { factory: LabFactory | null; onClo
           <div className="lab-price-import-actions">
             <Button size="sm" icon={<FileSpreadsheet size={14} />} loading={readingFile} disabled={recognizingImage || importing} onClick={() => fileInputRef.current?.click()}>选择表格文件</Button>
             <Button size="sm" icon={<ImagePlus size={14} />} loading={recognizingImage} disabled={readingFile || importing} onClick={() => imageInputRef.current?.click()}>选择图片并 AI 识别</Button>
+            <WechatPickButton variant="primary" disabled={readingFile || importing || recognizingImage} title="从微信文件传输助手选择价格表图片并 AI 识别" onPick={(picked) => { if (picked[0]) void recognizeImage(picked[0]); }} />
             <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="native-file-input" aria-label="选择工厂价格表文件" onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = '';
